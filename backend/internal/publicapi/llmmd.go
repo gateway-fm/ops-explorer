@@ -169,7 +169,7 @@ func (s *Server) handleLLMsTxt(w http.ResponseWriter, r *http.Request) {
 	d.line("")
 	d.h2("URL patterns")
 	d.line("- Block: `" + base + "/block/<number or hash>/llm.md`")
-	d.line("- Transaction: `" + base + "/tx/<hash>/llm.md`: status, value, fee, token transfers, internal transactions, logs, input")
+	d.line("- Transaction: `" + base + "/tx/<hash>/llm.md`: status, value, fee, a step-by-step flow, token transfers, internal transactions, logs, input")
 	d.line("- Address: `" + base + "/address/<address>/llm.md`: balance, token holdings, recent transactions; older ones via the page's `?cursor=` link")
 	d.line("- Address tabs: `" + base + "/address/<address>/llm.md?tab=transfers` (also `tab=internal`, `tab=logs`): token transfers; the latest internal transactions; the latest logs")
 	d.line("- Contract: `" + base + "/address/<address>/llm.md?tab=contract`: verification, ABI, source code, bytecode")

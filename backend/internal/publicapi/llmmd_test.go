@@ -132,10 +132,6 @@ func (p *mdProvider) GetTransactionWithCategories(_ context.Context, h string) (
 	return p.tx(), nil
 }
 
-// GetTransaction is the transaction flow's read (the page itself uses the categorised one).
-func (p *mdProvider) GetTransaction(ctx context.Context, h string) (*types.Transaction, error) {
-	return p.GetTransactionWithCategories(ctx, h)
-}
 func (p *mdProvider) GetTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
 	return []types.TokenTransfer{{TxHash: mdTxHash, TokenAddress: mdToken, From: mdAddrA, To: mdAddrB, Value: "2500000", BlockNumber: 120, TokenType: "ERC20"}}, nil
 }
@@ -505,26 +501,51 @@ func TestMDCode(t *testing.T) {
 	}
 }
 
-// flowFailProvider fails only the flow's own transaction read.
-type flowFailProvider struct{ *mdProvider }
-
-func (flowFailProvider) GetTransaction(context.Context, string) (*types.Transaction, error) {
-	return nil, errors.New("dial tcp 10.0.0.1:50051: connection refused")
+// manyRowsProvider returns more token transfers and internal transactions than a page shows.
+type manyRowsProvider struct {
+	*mdProvider
+	n int
 }
 
-// A flow that cannot be built leaves a note; the rest of the transaction page still renders.
-func TestLLMMD_TxFlowDegrades(t *testing.T) {
-	w := mdGet(mdServer(flowFailProvider{&mdProvider{}}, 100), "/tx/"+mdTxHash+"/llm.md")
-	if w.Code != http.StatusOK {
-		t.Fatalf("status %d, want 200", w.Code)
+func (p manyRowsProvider) GetTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
+	out := make([]types.TokenTransfer, p.n)
+	for i := range out {
+		out[i] = types.TokenTransfer{TxHash: mdTxHash, TokenAddress: mdToken, From: mdAddrA, To: mdAddrB, Value: "1", BlockNumber: 120, TokenType: "ERC20", LogIndex: i}
 	}
-	body := w.Body.String()
-	for _, want := range []string{"## Flow", "could not be built just now", "## Token transfers (1)", "## Input data"} {
+	return out, nil
+}
+
+func (p manyRowsProvider) GetInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
+	out := make([]types.InternalTransaction, p.n)
+	for i := range out {
+		to := mdAddrB
+		out[i] = types.InternalTransaction{TxHash: mdTxHash, From: mdAddrA, To: &to, Value: "0", CallType: "call"}
+	}
+	return out, nil
+}
+
+// A batch transaction's tables stop at mdMaxTxRows rows and say so.
+func TestLLMMD_TxTablesCapped(t *testing.T) {
+	body := mdGet(mdServer(manyRowsProvider{&mdProvider{}, 300}, 100000), "/tx/"+mdTxHash+"/llm.md").Body.String()
+	for _, want := range []string{
+		"## Token transfers (300)", "Showing the first 100 of 300 token transfers.",
+		"## Internal transactions (300)", "Showing the first 100 of 300 internal transactions.",
+	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %q", want)
 		}
 	}
-	if strings.Contains(body, "10.0.0.1") {
-		t.Error("the data-source error reached the page")
+	if n := strings.Count(body, "\n| call |"); n != mdMaxTxRows {
+		t.Errorf("%d internal rows, want %d", n, mdMaxTxRows)
+	}
+}
+
+// A token's decimals come from its contract; a huge count is not padded.
+func TestFormatUnitsBoundsDecimals(t *testing.T) {
+	if got := formatUnits("5", 2147483647); got != "5 (raw units)" {
+		t.Errorf("got %q", got)
+	}
+	if got := formatUnits("5", mdMaxDecimals); !strings.HasPrefix(got, "0.") {
+		t.Errorf("77 decimals: got %q", got)
 	}
 }

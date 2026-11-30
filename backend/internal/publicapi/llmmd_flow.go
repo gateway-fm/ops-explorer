@@ -6,30 +6,20 @@ import (
 	"strings"
 
 	"explorer/internal/txflow"
-	"explorer/pkg/log"
 )
 
 // mdFlowMaxDepth caps the indentation of nested steps.
 const mdFlowMaxDepth = 8
 
+// flowCurrency is the native currency symbol in flow text ("" lets txflow use ETH).
+func (s *Server) flowCurrency() string { return strings.TrimSpace(s.site.CurrencySymbol) }
+
 // mdFlow writes the transaction's flow: the same ordered steps as the Flow tab and
-// `/api/v1/transactions/{hash}/flow`. Chain-supplied text is escaped like the rest
-// of the page. A flow that cannot be built leaves a note instead of failing the page.
-func (s *Server) mdFlow(ctx context.Context, d *mdDoc, hash string) {
+// `/api/v1/transactions/{hash}/flow`, built from the lists the page already read.
+// Chain-supplied text is escaped like the rest of the page.
+func (s *Server) mdFlow(ctx context.Context, d *mdDoc, in txflow.Input) {
 	d.h2("Flow")
-	// Both come from NETWORK_CURRENCY in the binary; tests may set only one.
-	currency := s.currency
-	if currency == "" {
-		currency = strings.TrimSpace(s.site.CurrencySymbol)
-	}
-	flow, err := txflow.Load(ctx, s.provider, hash, txflow.Options{Currency: currency})
-	if err != nil {
-		if ctx.Err() == nil {
-			log.Warn("llm.md transaction flow failed", "error", log.RedactIdentifiers(err.Error()))
-		}
-		d.para("The step-by-step flow could not be built just now. The transfers, internal transactions and logs below are complete.")
-		return
-	}
+	flow := txflow.FromData(ctx, s.provider, in, txflow.Options{Currency: s.flowCurrency()})
 	d.para(mdText(flow.Summary))
 	if len(flow.Steps) == 0 {
 		d.para("No steps.")

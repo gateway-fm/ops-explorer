@@ -209,7 +209,7 @@ func (s *Server) newMCPServer() *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_transaction",
 		Title:       "Get a transaction",
-		Description: "A transaction: status, block, from and to, value, fee and gas, token transfers, internal transactions, logs and input data.",
+		Description: "A transaction: status, block, from and to, value, fee and gas, a step-by-step flow of what it did, token transfers, internal transactions, logs and input data.",
 		Annotations: ro(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpTxIn) (*mcp.CallToolResult, any, error) {
 		return s.mcpRender(ctx, "get_transaction", s.mdTransaction, strings.TrimSpace(in.Hash), nil)
@@ -313,7 +313,15 @@ func mcpQuery(key, value string) url.Values {
 // mcpRender runs a page renderer and wraps its Markdown as a tool result.
 // Expected failures (not found, bad input) are tool errors the agent can read;
 // a data-source failure is logged and reported without its details.
-func (s *Server) mcpRender(ctx context.Context, tool string, page mdPageFunc, id string, q url.Values) (*mcp.CallToolResult, any, error) {
+func (s *Server) mcpRender(ctx context.Context, tool string, page mdPageFunc, id string, q url.Values) (res *mcp.CallToolResult, _ any, _ error) {
+	// The SDK may run a tool outside the router's panic recovery; a panic in a
+	// renderer must fail this call, not the process.
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error("mcp tool panicked", "tool", tool, "panic", fmt.Sprint(r))
+			res = mcpResult(mcpUnavailable, true)
+		}
+	}()
 	req, _ := ctx.Value(mcpRequestKey{}).(mcpRequest)
 	ctx, cancel := context.WithTimeout(ctx, mcpToolTimeout)
 	defer cancel()
@@ -332,10 +340,12 @@ func (s *Server) mcpRender(ctx context.Context, tool string, page mdPageFunc, id
 			return mcpResult(mdErrorText(me), true), nil, nil
 		}
 		log.Error("mcp tool failed", "tool", tool, "argument", id, "error", err)
-		return mcpResult("# Temporarily unavailable\n\nThe explorer could not read this data just now. Try again in a few seconds.\n", true), nil, nil
+		return mcpResult(mcpUnavailable, true), nil, nil
 	}
 	return mcpResult(d.String(), false), nil, nil
 }
+
+const mcpUnavailable = "# Temporarily unavailable\n\nThe explorer could not read this data just now. Try again in a few seconds.\n"
 
 func mdErrorText(me *mdError) string {
 	return "# " + me.title + "\n\n" + me.detail + "\n"

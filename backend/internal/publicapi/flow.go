@@ -17,7 +17,7 @@ func (s *Server) handleGetTransactionFlow(w http.ResponseWriter, r *http.Request
 		writeError(w, "invalid transaction hash", http.StatusBadRequest)
 		return
 	}
-	flow, err := txflow.Load(r.Context(), s.provider, hash, txflow.Options{Currency: s.currency})
+	flow, err := txflow.Load(r.Context(), s.provider, hash, txflow.Options{Currency: s.flowCurrency()})
 	if err != nil {
 		if api.IsNotFound(err) {
 			writeError(w, "transaction not found", http.StatusNotFound)

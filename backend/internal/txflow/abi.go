@@ -286,8 +286,13 @@ func dynamicParam(p abiParam) bool {
 		return true
 	}
 	if strings.HasSuffix(t, "]") {
+		open := strings.LastIndex(t, "[")
+		if open < 0 {
+			// Malformed ("uint256]"): headSlots rejects it, so the decode fails.
+			return false
+		}
 		inner := p
-		inner.Type = t[:strings.LastIndex(t, "[")]
+		inner.Type = t[:open]
 		return dynamicParam(inner)
 	}
 	if t == "tuple" {

@@ -34,7 +34,7 @@ func TestTransactionFlowRoute(t *testing.T) {
 	hash := "0x" + strings.Repeat("ab", 32)
 	to := "0x2222222222222222222222222222222222222222"
 	s := tcServer(&flowProvider{tx: &types.Transaction{Hash: hash, From: to, To: &to, Value: "2000000000000000000", Status: 1}})
-	s.SetNetworkCurrency("tTEST")
+	s.SetSiteInfo(SiteInfo{CurrencySymbol: "tTEST"})
 
 	w := tcReq(s, "/api/v1/transactions/"+hash+"/flow", "10.9.0.1:1")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "sent 2 tTEST") {

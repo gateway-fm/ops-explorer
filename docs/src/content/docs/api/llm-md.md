@@ -24,7 +24,7 @@ convention). Behind the frontend image's nginx, a request for an HTML page with
 | Blocks | `/blocks/llm.md` | Latest blocks; older ones with `?before=<block number>` |
 | Block | `/block/<number or hash>/llm.md` | Header fields and the block's transactions |
 | Transactions | `/transactions/llm.md` | Latest transactions; more with `?page=<n>` |
-| Transaction | `/tx/<hash>/llm.md` | Status, value, fee, gas, token transfers, internal transactions, logs, input |
+| Transaction | `/tx/<hash>/llm.md` | Status, value, fee, gas, a step-by-step flow, token transfers and internal transactions (first 100 each), logs (first 50), input |
 | Address | `/address/<address>/llm.md` | Balance, counts, token holdings, recent transactions; older ones with the page's `?cursor=` link |
 | Address tabs | `/address/<address>/llm.md?tab=transfers`, `tab=internal`, `tab=logs` | Token transfers (older ones via the page's `?cursor=` link); the latest 25 internal transactions; the latest 25 logs |
 | Contract | `/address/<address>/llm.md?tab=contract` | Verification details, ABI, source code, bytecode |

@@ -80,13 +80,20 @@ func Load(ctx context.Context, src Source, hash string, opts Options) (*Flow, er
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
+	return FromData(ctx, src, in, opts), nil
+}
 
+// FromData builds the flow from a transaction's internal calls, logs and token
+// transfers that the caller has already read (Tx, Internal, Logs, Transfers and
+// InternalUnavailable), so a page that shows those lists does not read them twice.
+// It looks up contract and token metadata itself.
+func FromData(ctx context.Context, src Source, in Input, opts Options) *Flow {
 	// The indexer reads stop at exactly MaxTxScopedRows; a source that returns more did
 	// not cut anything.
 	in.Partial = len(in.Internal) == types.MaxTxScopedRows || len(in.Logs) == types.MaxTxScopedRows ||
 		len(in.Transfers) == types.MaxTxScopedRows
 	in.Contracts, in.Tokens = lookupMetadata(ctx, src, in)
-	return Build(in, opts), nil
+	return Build(in, opts)
 }
 
 // lookupMetadata fetches contract metadata for the addresses in the flow, and token

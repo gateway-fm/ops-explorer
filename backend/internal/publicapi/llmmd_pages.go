@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"explorer/internal/txflow"
 	"explorer/internal/types"
 	"explorer/pkg/eth/common"
 	"explorer/pkg/log"
@@ -31,6 +32,7 @@ const (
 	mdHomeListSize  = 10  // latest blocks / transactions on the home page
 	mdMaxTokenMeta  = 25  // token metadata lookups per page
 	mdMaxLogs       = 50  // logs shown on a transaction page
+	mdMaxTxRows     = 100 // token transfers / internal transactions shown on a transaction page
 	mdMaxBlockTxs   = 100 // transactions shown on a block page
 	mdMaxInputBytes = 16 * 1024
 )
@@ -578,25 +580,39 @@ func (s *Server) mdTransaction(ctx context.Context, d *mdDoc, id string, _ url.V
 		)
 	}
 
-	s.mdFlow(ctx, d, tx.Hash)
+	s.mdFlow(ctx, d, txflow.Input{Tx: *tx, Internal: internal, Logs: logs, Transfers: transfers})
 
 	d.h2(fmt.Sprintf("Token transfers (%d)", len(transfers)))
 	if len(transfers) > 0 {
-		s.transfersTable(d, transfers, meta, false)
+		shown := transfers
+		if len(shown) > mdMaxTxRows {
+			shown = shown[:mdMaxTxRows]
+		}
+		s.transfersTable(d, shown, meta, false)
+		if len(shown) < len(transfers) {
+			d.para(fmt.Sprintf("Showing the first %d of %d token transfers.", len(shown), len(transfers)))
+		}
 	} else {
 		d.para("None.")
 	}
 
 	d.h2(fmt.Sprintf("Internal transactions (%d)", len(internal)))
 	if len(internal) > 0 {
-		rows := make([][]string, 0, len(internal))
-		for _, it := range internal {
+		shown := internal
+		if len(shown) > mdMaxTxRows {
+			shown = shown[:mdMaxTxRows]
+		}
+		rows := make([][]string, 0, len(shown))
+		for _, it := range shown {
 			rows = append(rows, []string{
 				mdText(it.CallType), d.addr(it.From), d.addr(optStr(it.To)),
 				s.native(string(it.Value)), mdText(optStr(it.Error)),
 			})
 		}
 		d.table([]string{"Type", "From", "To", "Value", "Error"}, rows)
+		if len(shown) < len(internal) {
+			d.para(fmt.Sprintf("Showing the first %d of %d internal transactions.", len(shown), len(internal)))
+		}
 	} else {
 		d.para("None.")
 	}
