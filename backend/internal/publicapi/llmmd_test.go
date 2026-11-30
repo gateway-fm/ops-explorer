@@ -131,6 +131,11 @@ func (p *mdProvider) GetTransactionWithCategories(_ context.Context, h string) (
 	}
 	return p.tx(), nil
 }
+
+// GetTransaction is the transaction flow's read (the page itself uses the categorised one).
+func (p *mdProvider) GetTransaction(ctx context.Context, h string) (*types.Transaction, error) {
+	return p.GetTransactionWithCategories(ctx, h)
+}
 func (p *mdProvider) GetTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
 	return []types.TokenTransfer{{TxHash: mdTxHash, TokenAddress: mdToken, From: mdAddrA, To: mdAddrB, Value: "2500000", BlockNumber: 120, TokenType: "ERC20"}}, nil
 }
@@ -497,5 +502,29 @@ func TestMDCode(t *testing.T) {
 	d.code("", "a\n\n")
 	if got := d.String(); got != "```\na\n\n```\n" {
 		t.Errorf("code body changed: %q", got)
+	}
+}
+
+// flowFailProvider fails only the flow's own transaction read.
+type flowFailProvider struct{ *mdProvider }
+
+func (flowFailProvider) GetTransaction(context.Context, string) (*types.Transaction, error) {
+	return nil, errors.New("dial tcp 10.0.0.1:50051: connection refused")
+}
+
+// A flow that cannot be built leaves a note; the rest of the transaction page still renders.
+func TestLLMMD_TxFlowDegrades(t *testing.T) {
+	w := mdGet(mdServer(flowFailProvider{&mdProvider{}}, 100), "/tx/"+mdTxHash+"/llm.md")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200", w.Code)
+	}
+	body := w.Body.String()
+	for _, want := range []string{"## Flow", "could not be built just now", "## Token transfers (1)", "## Input data"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "10.0.0.1") {
+		t.Error("the data-source error reached the page")
 	}
 }

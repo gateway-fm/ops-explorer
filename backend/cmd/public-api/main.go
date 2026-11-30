@@ -119,6 +119,7 @@ func main() {
 		log.Fatal("MCP_API_KEY_SHA256 is not valid", "error", err)
 	}
 	log.Info("mcp server", "enabled", server.MCPEnabled())
+	server.SetNetworkCurrency(os.Getenv("NETWORK_CURRENCY"))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

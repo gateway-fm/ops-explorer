@@ -578,6 +578,8 @@ func (s *Server) mdTransaction(ctx context.Context, d *mdDoc, id string, _ url.V
 		)
 	}
 
+	s.mdFlow(ctx, d, tx.Hash)
+
 	d.h2(fmt.Sprintf("Token transfers (%d)", len(transfers)))
 	if len(transfers) > 0 {
 		s.transfersTable(d, transfers, meta, false)
