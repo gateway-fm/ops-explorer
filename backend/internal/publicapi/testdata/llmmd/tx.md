@@ -18,6 +18,15 @@
 - **Position in block:** 0
 - **Method:** `0xa9059cbb` (function selector)
 
+## Flow
+
+The sender 0x1111…1111 called transfer on the TST\|X token, sending 1.5 tEX. It led to 1 token transfer and 1 event.
+
+1. The sender 0x1111…1111 called transfer on the TST\|X token, sending 1.5 tEX
+2. The sender 0x1111…1111 sent 2.5 TST\|X to 0x2222…2222
+
+> No internal calls are recorded for this transaction: either it made none, or call tracing was off when its block was indexed. Events and token transfers are still shown.
+
 ## Token transfers (1)
 
 | Token | From | To | Amount |

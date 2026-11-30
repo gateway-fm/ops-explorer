@@ -24,7 +24,12 @@ type Server struct {
 	router      *chi.Mux
 	site        SiteInfo
 	mcpKeys     [][]byte // SHA-256 digests of the accepted MCP keys
+	// currency is the native currency symbol in transaction flow text.
+	currency string
 }
+
+// SetNetworkCurrency sets the native currency symbol used in transaction flow text.
+func (s *Server) SetNetworkCurrency(symbol string) { s.currency = symbol }
 
 // NewServer creates a new public API server. The gasTracker parameter
 // is retained for call-site compatibility but is ignored — gas prices
@@ -80,6 +85,7 @@ func (s *Server) setupRoutes() {
 		r.Get("/transactions/{hash}/logs", s.handleGetTransactionLogs)
 		r.Get("/transactions/{hash}/transfers", s.handleGetTransactionTransfers)
 		r.Get("/transactions/{hash}/internal", s.handleGetTransactionInternalTxs)
+		r.Get("/transactions/{hash}/flow", s.handleGetTransactionFlow)
 
 		// Addresses
 		r.Get("/addresses/{address}", s.handleGetAddress)
