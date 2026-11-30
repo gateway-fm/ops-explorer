@@ -1,8 +1,7 @@
 name: Preview Images
 
 # Builds and pushes frontend, api and public-api images from a pull request BEFORE review/merge, so
-# the change can be deployed next to the current one (e.g. the Tickr
-# `explorer-preview.` host in dev-gateway-eks-cluster) and compared side by side.
+# the change can be deployed to a test environment and compared with the current release.
 #
 # Trigger: add the `preview` label to a PR (a draft is fine). Every later push to
 # that PR builds again. Adding any OTHER label does not: it would rebuild the
