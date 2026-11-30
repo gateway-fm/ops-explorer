@@ -54,7 +54,7 @@ curl -sS https://explorer.example/mcp \
 | Tool | Arguments | Returns |
 |------|-----------|---------|
 | `search` | `query` | Blocks, transactions, addresses and tokens matching a number, hash, address, or token name or symbol (up to 10 of each kind) |
-| `get_transaction` | `hash` | Status, value, fee, gas, token transfers, internal transactions, logs, input |
+| `get_transaction` | `hash` | Status, value, fee, gas, a step-by-step flow, token transfers, internal transactions, logs, input |
 | `get_block` | `block` (number or hash) | Header fields and the block's transactions |
 | `get_address` | `address`, `cursor` | Balance, counts, token holdings, recent transactions |
 | `list_address_transactions` | `address`, `kind`, `cursor` | `kind`: `transactions` (default), `token_transfers`, `internal`, `logs` |

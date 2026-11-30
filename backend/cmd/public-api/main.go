@@ -104,7 +104,8 @@ func main() {
 
 	server := publicapi.NewServer(dataProvider, nil, chainInfo, port, rateLimit, rateWindow)
 	server.SetTrustedProxyHops(trustedHops)
-	// Title, currency and link origin of the `/llm.md` pages. All optional.
+	// Title, currency and link origin of the `/llm.md` pages; the currency also
+	// names the native coin in transaction flow text. All optional.
 	// NETWORK_NAME / NETWORK_CURRENCY are the compose inputs the frontend's
 	// VITE_NETWORK_NAME / VITE_NETWORK_CURRENCY come from, passed to this
 	// service too; without EXPLORER_PUBLIC_URL, links use the request's host.
@@ -119,7 +120,6 @@ func main() {
 		log.Fatal("MCP_API_KEY_SHA256 is not valid", "error", err)
 	}
 	log.Info("mcp server", "enabled", server.MCPEnabled())
-	server.SetNetworkCurrency(os.Getenv("NETWORK_CURRENCY"))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

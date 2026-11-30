@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strings"
 	"testing"
@@ -408,5 +409,18 @@ func TestMCP_ToolStopsWhenClientLeaves(t *testing.T) {
 	case <-p.ended:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the data-source call was not cancelled after the client left")
+	}
+}
+
+// A renderer that panics fails its tool call; it does not reach the SDK.
+func TestMCP_RenderPanicIsToolError(t *testing.T) {
+	s := mdServer(&mdProvider{}, 1000)
+	boom := func(context.Context, *mdDoc, string, url.Values) error { panic("boom") }
+	res, _, err := s.mcpRender(context.Background(), "get_block", boom, "1", nil)
+	if err != nil || res == nil || !res.IsError {
+		t.Fatalf("got res=%v err=%v, want a tool error", res, err)
+	}
+	if txt := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(txt, "Temporarily unavailable") || strings.Contains(txt, "boom") {
+		t.Errorf("text %q", txt)
 	}
 }

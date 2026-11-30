@@ -151,8 +151,6 @@ services:
       RPC_URL: ${RPC_URL:?Set RPC_URL}
       # public-api also reads chain data via chain-indexer (RD-855 Phase 6).
       INDEXER_URL: chain-indexer:50051
-      # Native currency symbol in transaction flow text; same value as the frontend's.
-      NETWORK_CURRENCY: ${NETWORK_CURRENCY:-ETH}
 
       # --- Server ---
       PUBLIC_API_PORT: "8082"                       # Internal port (mapped via Docker)
@@ -163,7 +161,7 @@ services:
 
       # --- Markdown pages (/llm.md) ---
       NETWORK_NAME: ${NETWORK_NAME:-My Chain}       # Title: "<name> block explorer"
-      NETWORK_CURRENCY: ${NETWORK_CURRENCY:-ETH}    # Native currency symbol
+      NETWORK_CURRENCY: ${NETWORK_CURRENCY:-ETH}    # Native currency symbol (pages and flow text)
 
       # --- MCP server (/mcp) ---
       # SHA-256 hex digests of the accepted API keys, comma-separated; unset = off.

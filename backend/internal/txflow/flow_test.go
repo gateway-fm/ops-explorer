@@ -332,25 +332,6 @@ func TestFormatUnits(t *testing.T) {
 	}
 }
 
-func TestMarkdown(t *testing.T) {
-	in := complexInput()
-	in.Contracts[vault].ContractName = ptr("Vault_[v2]*")
-	md := Build(in, Options{}).Markdown()
-	assert.Contains(t, md, "## Flow\n\n")
-	assert.Contains(t, md, "\n1. The sender 0x1111…1111 called deposit on Vault\\_\\[v2\\]\\*\n")
-	assert.Contains(t, md, "\n  2. Vault\\_\\[v2\\]\\* ran deposit")
-	assert.Contains(t, md, "> Events are shown")
-}
-
-// fakeSource implements Source over fixed data.
-type fakeSource struct {
-	in          Input
-	internalErr error
-	logsErr     error
-	mu          sync.Mutex
-	lookups     int
-}
-
 func (f *fakeSource) GetTransaction(_ context.Context, hash string) (*types.Transaction, error) {
 	if hash != f.in.Tx.Hash {
 		return nil, nil
@@ -505,14 +486,6 @@ func TestLogAfterReturnedCallMovesOn(t *testing.T) {
 	assert.Equal(t, []string{"0x12345678@0", "transferFrom@1", "Transfer@1", topicOf("Routed(uint256)") + "@0", "transfer@1", "Transfer@1"}, order)
 }
 
-func TestMarkdownEscapesSummary(t *testing.T) {
-	in := complexInput()
-	in.Contracts[vault].ContractName = ptr("V*ult")
-	md := Build(in, Options{}).Markdown()
-	assert.Contains(t, md, "called deposit on V\\*ult. It led to")
-}
-
-// order renders each step as method@depth, for placement tests.
 func order(f *Flow) []string {
 	var out []string
 	for _, s := range f.Steps {
@@ -821,4 +794,28 @@ func TestSafeBatchFirstEventStaysInTheSafeCode(t *testing.T) {
 	// ExecutionSuccess follows the transfer; placement shows it in the library's call,
 	// since it assumes every call emits (see placeLogs).
 	assert.Equal(t, topicOf("ExecutionSuccess()")+"@2", got[6])
+}
+
+// fakeSource implements Source over fixed data.
+type fakeSource struct {
+	in          Input
+	internalErr error
+	logsErr     error
+	mu          sync.Mutex
+	lookups     int
+}
+
+// A malformed nested array type from an uploaded ABI fails its decode instead of panicking.
+func TestDecodeMalformedArrayType(t *testing.T) {
+	for _, typ := range []string{"uint256][1]", "]", "[]]", "uint256[1]]"} {
+		_ = decodeInputs([]abiParam{{Type: typ}}, make([]byte, 64))
+	}
+}
+
+func TestCapitalizeKeepsMultibyteRunes(t *testing.T) {
+	for in, want := range map[string]string{"": "", "abc": "Abc", "🦄 minted": "🦄 minted", "élan": "Élan"} {
+		if got := capitalize(in); got != want {
+			t.Errorf("capitalize(%q) = %q, want %q", in, got, want)
+		}
+	}
 }

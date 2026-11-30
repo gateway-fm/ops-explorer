@@ -142,6 +142,9 @@ func mdText(s string) string { return mdEscaper.Replace(strings.TrimSpace(s)) }
 // formatUnits renders an integer amount (decimal, or 0x-hex) with the given
 // number of decimals, trimming trailing zeros: ("1500000000000000000", 18) ->
 // "1.5". An unparseable value is returned escaped, unchanged.
+// mdMaxDecimals is the most decimals an amount is scaled by (a uint256 has 78 digits).
+const mdMaxDecimals = 77
+
 func formatUnits(raw string, decimals int) string {
 	raw = strings.TrimSpace(raw)
 	v, ok := new(big.Int).SetString(raw, 10)
@@ -159,6 +162,11 @@ func formatUnits(raw string, decimals int) string {
 	s := v.String()
 	if decimals <= 0 {
 		return sign + s
+	}
+	if decimals > mdMaxDecimals {
+		// A token's decimals come from its contract; no uint256 needs more
+		// than 77, and padding to a huge count would allocate without bound.
+		return sign + s + " (raw units)"
 	}
 	if len(s) <= decimals {
 		s = strings.Repeat("0", decimals-len(s)+1) + s

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"explorer/internal/types"
 	ethcommon "explorer/pkg/eth/common"
@@ -285,7 +287,8 @@ func capitalize(s string) string {
 	if s == "" {
 		return s
 	}
-	return strings.ToUpper(s[:1]) + s[1:]
+	r, size := utf8.DecodeRuneInString(s)
+	return string(unicode.ToUpper(r)) + s[size:]
 }
 
 // formatUnits scales v down by decimals and trims trailing zeros: 1500000 with 6 -> "1.5".

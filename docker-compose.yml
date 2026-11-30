@@ -56,6 +56,8 @@ services:
       # docker-compose.dev.yml on top — it defaults INDEXER_URL.
       INDEXER_URL: ${INDEXER_URL:-}
       PRIVACY_PROXY_URL: ${PRIVACY_PROXY_URL:-}
+      # Native currency in transaction flow text (the Flow tab); empty means ETH.
+      NETWORK_CURRENCY: ${VITE_NETWORK_CURRENCY:-${NETWORK_CURRENCY:-}}
       PRIVACY_PROXY_PUBLIC_URL: ${PRIVACY_PROXY_PUBLIC_URL:-http://localhost:${HOST_PORT_PROXY:-8080}}
       SSO_CLIENT_ID: ${SSO_CLIENT_ID:-explorer}
       SSO_REDIRECT_URI: ${SSO_REDIRECT_URI:-http://localhost:${FRONTEND_PORT:-3001}/api/auth/callback}
