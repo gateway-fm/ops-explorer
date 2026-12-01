@@ -160,6 +160,33 @@ describe('Address page — overview', () => {
     fireEvent.click(screen.getByTestId('tab-tokens'));
     expect(screen.getByText(/token balances are unavailable/i)).toBeInTheDocument();
   });
+
+  it('shows no token-transfer count when the API has none, but still links to the transfers', async () => {
+    mockGetAddress.mockResolvedValue({ address: addr, balance: '0', txCount: 0, isContract: false, internalTxCount: 0 });
+    mockGetBalances.mockResolvedValue([]);
+
+    renderAt(addr);
+
+    await waitFor(() => expect(screen.getByTestId('address-overview')).toBeInTheDocument());
+    expect(screen.getByTestId('address-overview')).not.toHaveTextContent(/token transfers/i);
+    expect(screen.queryByTestId('tab-count-transfers')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('tab-transactions'));
+    fireEvent.click(await screen.findByText('View token transfers →'));
+    expect(screen.getByTestId('tab-transfers')).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('shows the token-transfer count when the API has one', async () => {
+    mockGetAddress.mockResolvedValue({ address: addr, balance: '0', txCount: 0, isContract: false, tokenTransferCount: 3, internalTxCount: 0 });
+    mockGetBalances.mockResolvedValue([]);
+
+    renderAt(addr);
+
+    await waitFor(() => expect(screen.getByTestId('address-overview')).toHaveTextContent('3 token transfers'));
+    fireEvent.click(screen.getByTestId('tab-transactions'));
+    expect(screen.getByTestId('tab-count-transfers')).toHaveTextContent('3');
+    expect(await screen.findByText('View 3 token transfers →')).toBeInTheDocument();
+  });
 });
 
 describe('Address page — contract source', () => {

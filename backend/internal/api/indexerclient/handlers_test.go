@@ -4,6 +4,7 @@ package indexerclient
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 
 	indexerv1 "explorer/gen/go/chain_indexer/v1"
 	"explorer/internal/api"
+	"explorer/internal/types"
 )
 
 // Contract tests for Provider handlers. These spin up an in-process gRPC
@@ -405,6 +407,43 @@ func TestProvider_GetContract(t *testing.T) {
 	if c.IsVerified {
 		t.Error("IsVerified should default to false on chain-indexer response")
 	}
+}
+
+func TestWithVerification(t *testing.T) {
+	name := "Token"
+	verified := &types.Contract{IsVerified: true, ContractName: &name}
+
+	t.Run("read error is returned, not reported as unverified", func(t *testing.T) {
+		readErr := errors.New("connection refused")
+		c, err := withVerification(&types.Contract{Address: "0xc"}, nil, readErr)
+		if !errors.Is(err, readErr) {
+			t.Fatalf("err = %v, want it to wrap %v", err, readErr)
+		}
+		if c != nil {
+			t.Errorf("contract = %+v, want nil on error", c)
+		}
+	})
+	t.Run("no verification store means unverified, no error", func(t *testing.T) {
+		c, err := withVerification(&types.Contract{Address: "0xc"}, nil, api.ErrChainDataNotAvailable)
+		if err != nil || c == nil || c.IsVerified {
+			t.Errorf("got (%+v, %v), want unverified contract and no error", c, err)
+		}
+	})
+	t.Run("no verification row means unverified", func(t *testing.T) {
+		c, err := withVerification(&types.Contract{Address: "0xc"}, nil, nil)
+		if err != nil || c == nil || c.IsVerified {
+			t.Errorf("got (%+v, %v), want unverified contract and no error", c, err)
+		}
+	})
+	t.Run("verification row is merged", func(t *testing.T) {
+		c, err := withVerification(&types.Contract{Address: "0xc", Creator: "0xdeployer"}, verified, nil)
+		if err != nil || c == nil || !c.IsVerified || c.ContractName == nil || *c.ContractName != name {
+			t.Fatalf("got (%+v, %v), want merged verified contract", c, err)
+		}
+		if c.Creator != "0xdeployer" {
+			t.Errorf("chain facts lost: Creator = %q", c.Creator)
+		}
+	})
 }
 
 func TestProvider_Search(t *testing.T) {

@@ -88,9 +88,11 @@ export interface AddressInfo {
   balance: string | number;  // API may return string or number
   txCount: number;
   isContract: boolean;
-  // Both populated by the indexer's address_stats aggregate. Default to 0 if
-  // the row hasn't been built yet for this address.
-  tokenTransferCount: number;
+  // Absent when the data source has no per-address transfer count (the
+  // indexer has none); show the transfers tab without a number then.
+  tokenTransferCount?: number;
+  // Populated by the indexer's address_stats aggregate. Defaults to 0 if the
+  // row hasn't been built yet for this address.
   internalTxCount: number;
 }
 

@@ -560,9 +560,11 @@ function AddressOverview({
           <span className="font-mono tabular-nums">{info.txCount.toLocaleString()}</span>
           <span className="ml-1.5 text-sm font-normal text-neutral-500">transactions</span>
         </button>
-        <span className="text-xs text-neutral-500">
-          <span className="font-mono tabular-nums">{info.tokenTransferCount.toLocaleString()}</span> token transfers
-        </span>
+        {info.tokenTransferCount !== undefined && (
+          <span className="text-xs text-neutral-500">
+            <span className="font-mono tabular-nums">{info.tokenTransferCount.toLocaleString()}</span> token transfers
+          </span>
+        )}
       </div>
     </div>
   );
@@ -628,7 +630,7 @@ function Tabs({
   onChange: (t: Tab) => void;
   isContract: boolean;
   txCount: number;
-  tokenTransferCount: number;
+  tokenTransferCount?: number;
   internalTxCount: number;
   tokenCount: number;
 }) {
@@ -722,10 +724,12 @@ function DetailsPanel({
     label: 'Transactions',
     value: <span className="font-mono tabular-nums">{info.txCount.toLocaleString()}</span>,
   });
-  rows.push({
-    label: 'Token transfers',
-    value: <span className="font-mono tabular-nums">{info.tokenTransferCount.toLocaleString()}</span>,
-  });
+  if (info.tokenTransferCount !== undefined) {
+    rows.push({
+      label: 'Token transfers',
+      value: <span className="font-mono tabular-nums">{info.tokenTransferCount.toLocaleString()}</span>,
+    });
+  }
   rows.push({
     label: 'Tokens held',
     value: <span className="font-mono tabular-nums">{tokenBalanceCount.toLocaleString()}</span>,
@@ -884,7 +888,7 @@ function TransactionsPanel({
   isLoading: boolean;
   currentAddress: string;
   onLoadMore: () => void;
-  tokenTransferCount: number;
+  tokenTransferCount?: number;
   onShowTransfers: () => void;
 }) {
   if (isLoading && !data) return <RowsSkeleton rows={4} />;
@@ -893,14 +897,17 @@ function TransactionsPanel({
       <PanelShell>
         <EmptyRow>
           This address has no direct transactions.
-          {tokenTransferCount > 0 && (
+          {/* Unknown count: still offer the link, without a number. */}
+          {(tokenTransferCount === undefined || tokenTransferCount > 0) && (
             <>
               {' '}
               <button
                 onClick={onShowTransfers}
                 className="text-primary transition-colors hover:text-primary-600"
               >
-                View {tokenTransferCount.toLocaleString()} token transfer{tokenTransferCount === 1 ? '' : 's'} →
+                {tokenTransferCount === undefined
+                  ? 'View token transfers →'
+                  : `View ${tokenTransferCount.toLocaleString()} token transfer${tokenTransferCount === 1 ? '' : 's'} →`}
               </button>
             </>
           )}

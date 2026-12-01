@@ -89,6 +89,35 @@ func TestMapTransaction_ContractCreation(t *testing.T) {
 	}
 }
 
+func TestMapTransaction_GasPrice(t *testing.T) {
+	cases := []struct {
+		name      string
+		gasPrice  *indexerv1.BigInt
+		effective *indexerv1.BigInt
+		want      uint64
+	}{
+		// Type-2: gas_price empty, the receipt's effective price is the real one.
+		{"eip1559 uses effective price", nil, &indexerv1.BigInt{Value: "1500000000"}, 1_500_000_000},
+		{"eip1559 with empty gas_price string", &indexerv1.BigInt{Value: ""}, &indexerv1.BigInt{Value: "7"}, 7},
+		{"legacy carries both", &indexerv1.BigInt{Value: "2000000000"}, &indexerv1.BigInt{Value: "2000000000"}, 2_000_000_000},
+		{"no receipt yet falls back to gas_price", &indexerv1.BigInt{Value: "3"}, nil, 3},
+		{"zero effective falls back to gas_price", &indexerv1.BigInt{Value: "4"}, &indexerv1.BigInt{Value: "0"}, 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := mapTransaction(&indexerv1.Transaction{
+				TxType:            2,
+				GasUsed:           21000,
+				GasPrice:          tc.gasPrice,
+				EffectiveGasPrice: tc.effective,
+			})
+			if out.GasPrice != tc.want {
+				t.Errorf("GasPrice = %d, want %d", out.GasPrice, tc.want)
+			}
+		})
+	}
+}
+
 func TestMapTransaction_TokenTransferCategory(t *testing.T) {
 	in := &indexerv1.Transaction{
 		Hash: "0xtx",
@@ -183,6 +212,15 @@ func TestMapAddressStats(t *testing.T) {
 	}
 	if out.LastSeen == nil || *out.LastSeen != 200 {
 		t.Errorf("LastSeen: %v", out.LastSeen)
+	}
+}
+
+// The indexer has no per-address transfer count. token_count is the number of
+// distinct tokens, so it must not be reported as the token-transfer count.
+func TestMapAddressStats_TokenTransferCountUnknown(t *testing.T) {
+	out := mapAddressStats(&indexerv1.Address{TokenCount: 1})
+	if out.TokenTransferCount != nil {
+		t.Errorf("TokenTransferCount = %d, want nil (unknown)", *out.TokenTransferCount)
 	}
 }
 

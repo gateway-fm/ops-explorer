@@ -23,12 +23,15 @@ package indexerclient
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	indexerv1 "explorer/gen/go/chain_indexer/v1"
+	"explorer/internal/api"
 	"explorer/internal/types"
 )
 
@@ -351,10 +354,23 @@ func (p *Provider) GetContract(ctx context.Context, address string) (*types.Cont
 		}
 		return nil, err
 	}
-	contract := mapContract(resp)
-
 	verification, vErr := p.DirectDBProvider.GetContract(ctx, address)
-	if vErr == nil && verification != nil && verification.IsVerified {
+	return withVerification(mapContract(resp), verification, vErr)
+}
+
+// withVerification merges the verification-store lookup into the chain-facts
+// contract. A failed read is returned as an error: reporting the contract as
+// unverified would show "Verified: No" for a contract that may be verified.
+// ErrChainDataNotAvailable means no store is configured, so there is nothing
+// to merge and the contract is truthfully unverified here.
+func withVerification(contract, verification *types.Contract, vErr error) (*types.Contract, error) {
+	if vErr != nil {
+		if errors.Is(vErr, api.ErrChainDataNotAvailable) {
+			return contract, nil
+		}
+		return nil, fmt.Errorf("read contract verification: %w", vErr)
+	}
+	if verification != nil && verification.IsVerified {
 		mergeVerification(contract, verification)
 	}
 	return contract, nil

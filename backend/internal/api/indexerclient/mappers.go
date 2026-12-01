@@ -140,7 +140,7 @@ func mapTransaction(t *indexerv1.Transaction) *types.Transaction {
 		ContractAddress:      contractAddr,
 		Value:                types.JSONString(big(t.GetValue())),
 		GasUsed:              t.GetGasUsed(),
-		GasPrice:             bigToUint64(t.GetGasPrice()),
+		GasPrice:             txGasPrice(t),
 		GasLimit:             &gasLimit,
 		MaxFeePerGas:         bigToUint64Ptr(t.GetMaxFeePerGas()),
 		MaxPriorityFeePerGas: bigToUint64Ptr(t.GetMaxPriorityFeePerGas()),
@@ -150,6 +150,17 @@ func mapTransaction(t *indexerv1.Transaction) *types.Transaction {
 		Status:               mapTxStatus(t.GetStatus()),
 		TxCategories:         mapTxCategories(t.GetCategories()),
 	}
+}
+
+// txGasPrice is the price per gas the sender actually paid. For an EIP-1559
+// (type-2) transaction the indexer can leave gas_price empty; the receipt's
+// effective_gas_price holds the real figure. Legacy transactions carry both,
+// with the same value, so the effective price wins whenever it is set.
+func txGasPrice(t *indexerv1.Transaction) uint64 {
+	if p := bigToUint64(t.GetEffectiveGasPrice()); p != 0 {
+		return p
+	}
+	return bigToUint64(t.GetGasPrice())
 }
 
 func mapTransactions(in []*indexerv1.Transaction) []types.Transaction {
@@ -186,13 +197,15 @@ func mapAddressStats(a *indexerv1.Address) *types.AddressStats {
 	}
 	first := a.GetFirstSeenBlock()
 	last := a.GetLastSeenBlock()
+	// TokenTransferCount stays nil (unknown): the indexer has no per-address
+	// transfer count. Its token_count is the number of distinct tokens, which
+	// is a different fact and must not be shown as "token transfers".
 	return &types.AddressStats{
-		Address:            a.GetAddress(),
-		TxCount:            int(a.GetTxCountIn() + a.GetTxCountOut()),
-		TokenTransferCount: int(a.GetTokenCount()),
-		FirstSeen:          &first,
-		LastSeen:           &last,
-		IsContract:         a.GetIsContract(),
+		Address:    a.GetAddress(),
+		TxCount:    int(a.GetTxCountIn() + a.GetTxCountOut()),
+		FirstSeen:  &first,
+		LastSeen:   &last,
+		IsContract: a.GetIsContract(),
 	}
 }
 

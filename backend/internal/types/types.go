@@ -143,7 +143,8 @@ type AddressStats struct {
 	Address            string    `json:"address"`
 	TxCount            int       `json:"txCount"`
 	InternalTxCount    int       `json:"internalTxCount"`
-	TokenTransferCount int       `json:"tokenTransferCount"`
+	// TokenTransferCount is nil when the data source has no such count.
+	TokenTransferCount *int      `json:"tokenTransferCount,omitempty"`
 	FirstSeen          *uint64   `json:"firstSeen"`
 	LastSeen           *uint64   `json:"lastSeen"`
 	IsContract         bool      `json:"isContract"`
@@ -218,7 +219,8 @@ type AddressInfo struct {
 	Balance            JSONString `json:"balance"`
 	TxCount            int        `json:"txCount"`
 	InternalTxCount    int        `json:"internalTxCount"`
-	TokenTransferCount int        `json:"tokenTransferCount"`
+	// TokenTransferCount is nil when the data source has no such count.
+	TokenTransferCount *int       `json:"tokenTransferCount,omitempty"`
 	IsContract         bool       `json:"isContract"`
 }
 
