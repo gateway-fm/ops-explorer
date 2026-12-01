@@ -198,15 +198,15 @@ func mapAddressStats(a *indexerv1.Address) *types.AddressStats {
 	}
 	first := a.GetFirstSeenBlock()
 	last := a.GetLastSeenBlock()
-	// TokenTransferCount stays nil (unknown): the indexer has no per-address
-	// transfer count. Its token_count is the number of distinct tokens, which
-	// is a different fact and must not be shown as "token transfers".
+	// The indexer fills token_count with the address's token-transfer count
+	// (despite the proto comment calling it the number of distinct tokens).
 	return &types.AddressStats{
-		Address:    a.GetAddress(),
-		TxCount:    int(a.GetTxCountIn() + a.GetTxCountOut()),
-		FirstSeen:  &first,
-		LastSeen:   &last,
-		IsContract: a.GetIsContract(),
+		Address:            a.GetAddress(),
+		TxCount:            int(a.GetTxCountIn() + a.GetTxCountOut()),
+		TokenTransferCount: int(a.GetTokenCount()),
+		FirstSeen:          &first,
+		LastSeen:           &last,
+		IsContract:         a.GetIsContract(),
 	}
 }
 

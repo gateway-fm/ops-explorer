@@ -88,9 +88,9 @@ export interface AddressInfo {
   balance: string | number;  // API may return string or number
   txCount: number;
   isContract: boolean;
-  // Absent when the data source has no per-address transfer count (the
-  // indexer has none); show the transfers tab without a number then.
-  tokenTransferCount?: number;
+  // Both populated by the indexer's address_stats aggregate. Default to 0 if
+  // the row hasn't been built yet for this address.
+  tokenTransferCount: number;
   internalTxCount: number;
 }
 
@@ -150,6 +150,9 @@ export interface ChainStats {
 export interface RowAddressInfo {
   isContract: boolean;
   name?: string;
+  // The server tried the lookup and it failed: isContract and name say
+  // nothing. Show the bare address and do not look it up again per row.
+  unknown?: boolean;
 }
 
 export interface PaginatedResponse<T> {

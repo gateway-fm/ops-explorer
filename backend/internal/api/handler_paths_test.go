@@ -425,18 +425,27 @@ func TestHandleGetStats_ErrorStillSetsPrivacyEnabled(t *testing.T) {
 	}
 }
 
-// A failed contract lookup leaves the address out of the row enrichment:
-// it is unknown, and {isContract:false} would claim it is an EOA.
+// A failed contract lookup is reported as {unknown: true}: the entry tells the
+// frontend the lookup was tried (so it must not retry it per row), and it does
+// not claim the address is an EOA.
 func TestLookupAddressInfo_ContractLookupErrorIsUnknown(t *testing.T) {
 	s := &Server{provider: &hpStub{contractErr: ErrVerificationUnavailable}}
 	got := s.lookupAddressInfo(context.Background(), []string{"0xAbC"})
-	if _, ok := got["0xabc"]; ok {
-		t.Errorf("got entry %+v for a failed lookup, want none", got["0xabc"])
+	if info, ok := got["0xabc"]; !ok || !info.Unknown || info.IsContract || info.Name != "" {
+		t.Errorf("got (%+v, %v), want an {unknown: true} entry for a failed lookup", info, ok)
+	}
+	body, _ := json.Marshal(got["0xabc"])
+	if string(body) != `{"isContract":false,"unknown":true}` {
+		t.Errorf("JSON = %s, want {\"isContract\":false,\"unknown\":true}", body)
 	}
 
 	s = &Server{provider: &hpStub{}}
 	got = s.lookupAddressInfo(context.Background(), []string{"0xAbC"})
-	if info, ok := got["0xabc"]; !ok || info.IsContract {
+	if info, ok := got["0xabc"]; !ok || info.IsContract || info.Unknown {
 		t.Errorf("got (%+v, %v), want an EOA entry when the lookup finds nothing", info, ok)
+	}
+	body, _ = json.Marshal(got["0xabc"])
+	if string(body) != `{"isContract":false}` {
+		t.Errorf("EOA JSON = %s, want {\"isContract\":false}", body)
 	}
 }

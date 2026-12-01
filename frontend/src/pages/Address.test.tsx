@@ -161,21 +161,6 @@ describe('Address page — overview', () => {
     expect(screen.getByText(/token balances are unavailable/i)).toBeInTheDocument();
   });
 
-  it('shows no token-transfer count when the API has none, but still links to the transfers', async () => {
-    mockGetAddress.mockResolvedValue({ address: addr, balance: '0', txCount: 0, isContract: false, internalTxCount: 0 });
-    mockGetBalances.mockResolvedValue([]);
-
-    renderAt(addr);
-
-    await waitFor(() => expect(screen.getByTestId('address-overview')).toBeInTheDocument());
-    expect(screen.getByTestId('address-overview')).not.toHaveTextContent(/token transfers/i);
-    expect(screen.queryByTestId('tab-count-transfers')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('tab-transactions'));
-    fireEvent.click(await screen.findByText('View token transfers →'));
-    expect(screen.getByTestId('tab-transfers')).toHaveAttribute('aria-selected', 'true');
-  });
-
   it('shows the token-transfer count when the API has one', async () => {
     mockGetAddress.mockResolvedValue({ address: addr, balance: '0', txCount: 0, isContract: false, tokenTransferCount: 3, internalTxCount: 0 });
     mockGetBalances.mockResolvedValue([]);
@@ -193,7 +178,7 @@ describe('Address page — contract request fails', () => {
   const addr = '0x' + 'c'.repeat(40);
   beforeEach(() => {
     mockGetAddress.mockReset().mockResolvedValue({
-      address: addr, balance: '0', txCount: 0, isContract: true, internalTxCount: 0,
+      address: addr, balance: '0', txCount: 0, isContract: true, tokenTransferCount: 0, internalTxCount: 0,
     });
     mockGetBalances.mockReset().mockResolvedValue([]);
     mockGetContract.mockReset().mockRejectedValue(new Error('API error: 500'));

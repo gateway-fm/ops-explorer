@@ -143,8 +143,7 @@ type AddressStats struct {
 	Address            string    `json:"address"`
 	TxCount            int       `json:"txCount"`
 	InternalTxCount    int       `json:"internalTxCount"`
-	// TokenTransferCount is nil when the data source has no such count.
-	TokenTransferCount *int      `json:"tokenTransferCount,omitempty"`
+	TokenTransferCount int       `json:"tokenTransferCount"`
 	FirstSeen          *uint64   `json:"firstSeen"`
 	LastSeen           *uint64   `json:"lastSeen"`
 	IsContract         bool      `json:"isContract"`
@@ -219,8 +218,7 @@ type AddressInfo struct {
 	Balance            JSONString `json:"balance"`
 	TxCount            int        `json:"txCount"`
 	InternalTxCount    int        `json:"internalTxCount"`
-	// TokenTransferCount is nil when the data source has no such count.
-	TokenTransferCount *int       `json:"tokenTransferCount,omitempty"`
+	TokenTransferCount int        `json:"tokenTransferCount"`
 	IsContract         bool       `json:"isContract"`
 }
 
@@ -233,9 +231,13 @@ type ChainStats struct {
 	PrivacyEnabled    bool    `json:"privacyEnabled"`
 }
 
+// RowAddressInfo is what a list page knows about an address in its rows.
+// Unknown means the lookup was tried and failed: IsContract and Name say
+// nothing then, and clients must not look the address up again themselves.
 type RowAddressInfo struct {
 	IsContract bool   `json:"isContract"`
 	Name       string `json:"name,omitempty"`
+	Unknown    bool   `json:"unknown,omitempty"`
 }
 
 type PaginatedResponse[T any] struct {

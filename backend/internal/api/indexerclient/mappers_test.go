@@ -216,12 +216,13 @@ func TestMapAddressStats(t *testing.T) {
 	}
 }
 
-// The indexer has no per-address transfer count. token_count is the number of
-// distinct tokens, so it must not be reported as the token-transfer count.
-func TestMapAddressStats_TokenTransferCountUnknown(t *testing.T) {
-	out := mapAddressStats(&indexerv1.Address{TokenCount: 1})
-	if out.TokenTransferCount != nil {
-		t.Errorf("TokenTransferCount = %d, want nil (unknown)", *out.TokenTransferCount)
+// The indexer fills token_count with the address's token-transfer count, not
+// the number of distinct tokens: an address with two transfers of one token
+// gets token_count 2. The explorer must keep that number.
+func TestMapAddressStats_TokenTransferCount(t *testing.T) {
+	out := mapAddressStats(&indexerv1.Address{TokenCount: 2})
+	if out.TokenTransferCount != 2 {
+		t.Errorf("TokenTransferCount = %d, want 2", out.TokenTransferCount)
 	}
 }
 
