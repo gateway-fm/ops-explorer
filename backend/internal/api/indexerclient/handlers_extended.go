@@ -24,7 +24,6 @@ package indexerclient
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -33,6 +32,7 @@ import (
 	indexerv1 "explorer/gen/go/chain_indexer/v1"
 	"explorer/internal/api"
 	"explorer/internal/types"
+	"explorer/pkg/log"
 )
 
 // isUnavailable returns true if err is a gRPC Unavailable — used to
@@ -359,16 +359,18 @@ func (p *Provider) GetContract(ctx context.Context, address string) (*types.Cont
 }
 
 // withVerification merges the verification-store lookup into the chain-facts
-// contract. A failed read is returned as an error: reporting the contract as
-// unverified would show "Verified: No" for a contract that may be verified.
-// ErrChainDataNotAvailable means no store is configured, so there is nothing
-// to merge and the contract is truthfully unverified here.
+// contract. A failed read returns api.ErrVerificationUnavailable: reporting the
+// contract as unverified would show "Verified: No" for a contract that may be
+// verified. The store error itself is only logged (it can name the database
+// host and user). ErrChainDataNotAvailable means no store is configured, so
+// there is nothing to merge and the contract is truthfully unverified here.
 func withVerification(contract, verification *types.Contract, vErr error) (*types.Contract, error) {
 	if vErr != nil {
 		if errors.Is(vErr, api.ErrChainDataNotAvailable) {
 			return contract, nil
 		}
-		return nil, fmt.Errorf("read contract verification: %w", vErr)
+		log.Warn("contract verification read failed", "error", vErr)
+		return nil, api.ErrVerificationUnavailable
 	}
 	if verification != nil && verification.IsVerified {
 		mergeVerification(contract, verification)

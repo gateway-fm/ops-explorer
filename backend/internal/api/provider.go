@@ -106,6 +106,12 @@ type DataProvider interface {
 // needs the indexerclient.Provider wrapper (or ProxyDataProvider).
 var ErrChainDataNotAvailable = errors.New("chain-data requires chain-indexer (INDEXER_URL) or privacy-proxy (PRIVACY_PROXY_URL); direct-DB mode no longer serves chain reads")
 
+// ErrVerificationUnavailable means the contract's verification status could
+// not be read, so it is unknown. Its text is safe to return to clients; the
+// underlying store error is logged, not returned, because it can carry
+// database connection details.
+var ErrVerificationUnavailable = errors.New("contract verification status is unavailable")
+
 // DirectDBProvider implements the verification + node-RPC methods directly
 // against block-explorer's DB and RPC client. All chain-data read methods
 // return ErrChainDataNotAvailable — those must be served by a wrapping

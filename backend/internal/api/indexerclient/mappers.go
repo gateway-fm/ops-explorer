@@ -155,10 +155,11 @@ func mapTransaction(t *indexerv1.Transaction) *types.Transaction {
 // txGasPrice is the price per gas the sender actually paid. For an EIP-1559
 // (type-2) transaction the indexer can leave gas_price empty; the receipt's
 // effective_gas_price holds the real figure. Legacy transactions carry both,
-// with the same value, so the effective price wins whenever it is set.
+// with the same value, so the effective price wins whenever it is present,
+// including an explicit zero.
 func txGasPrice(t *indexerv1.Transaction) uint64 {
-	if p := bigToUint64(t.GetEffectiveGasPrice()); p != 0 {
-		return p
+	if t.GetEffectiveGasPrice().GetValue() != "" {
+		return bigToUint64(t.GetEffectiveGasPrice())
 	}
 	return bigToUint64(t.GetGasPrice())
 }

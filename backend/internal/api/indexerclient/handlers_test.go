@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -414,10 +415,14 @@ func TestWithVerification(t *testing.T) {
 	verified := &types.Contract{IsVerified: true, ContractName: &name}
 
 	t.Run("read error is returned, not reported as unverified", func(t *testing.T) {
-		readErr := errors.New("connection refused")
+		readErr := errors.New("dial tcp db-host:5432: connection refused")
 		c, err := withVerification(&types.Contract{Address: "0xc"}, nil, readErr)
-		if !errors.Is(err, readErr) {
-			t.Fatalf("err = %v, want it to wrap %v", err, readErr)
+		if !errors.Is(err, api.ErrVerificationUnavailable) {
+			t.Fatalf("err = %v, want api.ErrVerificationUnavailable", err)
+		}
+		// The store error can name the database host; it must not reach clients.
+		if strings.Contains(err.Error(), "db-host") {
+			t.Errorf("err %q leaks the store error", err)
 		}
 		if c != nil {
 			t.Errorf("contract = %+v, want nil on error", c)

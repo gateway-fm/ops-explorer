@@ -101,7 +101,7 @@ func TestMapTransaction_GasPrice(t *testing.T) {
 		{"eip1559 with empty gas_price string", &indexerv1.BigInt{Value: ""}, &indexerv1.BigInt{Value: "7"}, 7},
 		{"legacy carries both", &indexerv1.BigInt{Value: "2000000000"}, &indexerv1.BigInt{Value: "2000000000"}, 2_000_000_000},
 		{"no receipt yet falls back to gas_price", &indexerv1.BigInt{Value: "3"}, nil, 3},
-		{"zero effective falls back to gas_price", &indexerv1.BigInt{Value: "4"}, &indexerv1.BigInt{Value: "0"}, 4},
+		{"explicit zero effective price wins", &indexerv1.BigInt{Value: "4"}, &indexerv1.BigInt{Value: "0"}, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

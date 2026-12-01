@@ -40,14 +40,15 @@ type hpStub struct {
 	txsPagTot int64
 	txsPagErr error
 
-	block     *types.Block
-	blockErr  error
-	indexErr  error
-	blockTxs  []types.Transaction
-	addrStats *types.AddressStats
-	tx        *types.Transaction
-	txErr     error
-	contract  *types.Contract
+	block       *types.Block
+	blockErr    error
+	indexErr    error
+	blockTxs    []types.Transaction
+	addrStats   *types.AddressStats
+	tx          *types.Transaction
+	txErr       error
+	contract    *types.Contract
+	contractErr error
 }
 
 type hpRestrictedTxStub struct{ DataProvider }
@@ -80,7 +81,7 @@ func (s *hpStub) GetTransaction(context.Context, string) (*types.Transaction, er
 	return s.tx, s.txErr
 }
 func (s *hpStub) GetContract(context.Context, string) (*types.Contract, error) {
-	return s.contract, nil
+	return s.contract, s.contractErr
 }
 func (s *hpStub) GetInternalTransactionsByBlock(context.Context, uint64) ([]types.InternalTransaction, error) {
 	return nil, nil // nil -> handler must coerce to []
@@ -421,5 +422,21 @@ func TestHandleGetStats_ErrorStillSetsPrivacyEnabled(t *testing.T) {
 	}
 	if stats.TotalBlocks != 0 {
 		t.Errorf("TotalBlocks = %d, want 0 (minimal stats on error)", stats.TotalBlocks)
+	}
+}
+
+// A failed contract lookup leaves the address out of the row enrichment:
+// it is unknown, and {isContract:false} would claim it is an EOA.
+func TestLookupAddressInfo_ContractLookupErrorIsUnknown(t *testing.T) {
+	s := &Server{provider: &hpStub{contractErr: ErrVerificationUnavailable}}
+	got := s.lookupAddressInfo(context.Background(), []string{"0xAbC"})
+	if _, ok := got["0xabc"]; ok {
+		t.Errorf("got entry %+v for a failed lookup, want none", got["0xabc"])
+	}
+
+	s = &Server{provider: &hpStub{}}
+	got = s.lookupAddressInfo(context.Background(), []string{"0xAbC"})
+	if info, ok := got["0xabc"]; !ok || info.IsContract {
+		t.Errorf("got (%+v, %v), want an EOA entry when the lookup finds nothing", info, ok)
 	}
 }

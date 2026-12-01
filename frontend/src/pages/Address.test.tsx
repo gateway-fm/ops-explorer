@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route, useNavigate } from 'react-router-dom';
@@ -186,6 +186,29 @@ describe('Address page — overview', () => {
     fireEvent.click(screen.getByTestId('tab-transactions'));
     expect(screen.getByTestId('tab-count-transfers')).toHaveTextContent('3');
     expect(await screen.findByText('View 3 token transfers →')).toBeInTheDocument();
+  });
+});
+
+describe('Address page — contract request fails', () => {
+  const addr = '0x' + 'c'.repeat(40);
+  beforeEach(() => {
+    mockGetAddress.mockReset().mockResolvedValue({
+      address: addr, balance: '0', txCount: 0, isContract: true, internalTxCount: 0,
+    });
+    mockGetBalances.mockReset().mockResolvedValue([]);
+    mockGetContract.mockReset().mockRejectedValue(new Error('API error: 500'));
+  });
+  afterEach(() => {
+    mockGetContract.mockReset().mockResolvedValue(null);
+  });
+
+  it('says the contract details are unavailable instead of "no contract metadata"', async () => {
+    renderAt(addr);
+
+    await waitFor(() => expect(screen.getByText('Contract details are unavailable right now.')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('tab-contract'));
+    expect(await screen.findByText(/Contract details are unavailable right now\. Try again later\./)).toBeInTheDocument();
+    expect(screen.queryByText(/No contract metadata/)).not.toBeInTheDocument();
   });
 });
 

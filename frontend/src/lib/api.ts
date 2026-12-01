@@ -91,8 +91,6 @@ export interface AddressInfo {
   // Absent when the data source has no per-address transfer count (the
   // indexer has none); show the transfers tab without a number then.
   tokenTransferCount?: number;
-  // Populated by the indexer's address_stats aggregate. Defaults to 0 if the
-  // row hasn't been built yet for this address.
   internalTxCount: number;
 }
 
