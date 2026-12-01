@@ -113,11 +113,17 @@ export function Address() {
   const isContract = !!info?.isContract;
 
   // Always available regardless of which tab is active.
-  // A failed request (e.g. verification status unreadable) must not read as
-  // "no contract": the panels say the details are unavailable instead.
+  // A 404 means there is no contract record (e.g. a predeploy the indexer
+  // never saw created). Any other failure (e.g. verification status
+  // unreadable) must not read as "no contract": the panels say the details
+  // are unavailable instead.
   const { data: contract, isError: contractFailed } = useQuery({
     queryKey: ['contract', address],
-    queryFn: () => api.getContract(address!),
+    queryFn: () =>
+      api.getContract(address!).catch((e: unknown) => {
+        if (e instanceof Error && e.message === 'API error: 404') return null;
+        throw e;
+      }),
     enabled: !!address && isContract,
     retry: false,
   });

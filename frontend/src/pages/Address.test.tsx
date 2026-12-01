@@ -210,6 +210,15 @@ describe('Address page — contract request fails', () => {
     expect(await screen.findByText(/Contract details are unavailable right now\. Try again later\./)).toBeInTheDocument();
     expect(screen.queryByText(/No contract metadata/)).not.toBeInTheDocument();
   });
+
+  it('treats a 404 as no contract record, not as unavailable', async () => {
+    mockGetContract.mockReset().mockRejectedValue(new Error('API error: 404'));
+    renderAt(addr);
+
+    fireEvent.click(await screen.findByTestId('tab-contract'));
+    expect(await screen.findByText('No contract metadata available for this address.')).toBeInTheDocument();
+    expect(screen.queryByText(/unavailable right now/)).not.toBeInTheDocument();
+  });
 });
 
 describe('Address page — contract source', () => {

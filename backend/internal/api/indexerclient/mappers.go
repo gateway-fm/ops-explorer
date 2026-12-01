@@ -158,8 +158,8 @@ func mapTransaction(t *indexerv1.Transaction) *types.Transaction {
 // with the same value, so the effective price wins whenever it is present,
 // including an explicit zero.
 func txGasPrice(t *indexerv1.Transaction) uint64 {
-	if t.GetEffectiveGasPrice().GetValue() != "" {
-		return bigToUint64(t.GetEffectiveGasPrice())
+	if p := bigToUint64Ptr(t.GetEffectiveGasPrice()); p != nil {
+		return *p
 	}
 	return bigToUint64(t.GetGasPrice())
 }

@@ -688,10 +688,19 @@ func (p *ProxyDataProvider) GetLogs(ctx context.Context, address *string, topic0
 	return l, err
 }
 
+// GetContract returns (nil, nil) when the proxy has no contract record, like
+// the indexer provider: callers read a nil contract as "not found" and an
+// error as "unknown".
 func (p *ProxyDataProvider) GetContract(ctx context.Context, address string) (*types.Contract, error) {
 	var c types.Contract
 	err := p.doRequest(ctx, "GET", fmt.Sprintf("/api/v1/explorer/addresses/%s/contract", address), nil, &c)
-	return &c, err
+	if errors.Is(err, errProviderNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
 }
 
 func (p *ProxyDataProvider) IsContract(ctx context.Context, address string) (bool, error) {
