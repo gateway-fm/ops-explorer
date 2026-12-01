@@ -52,19 +52,22 @@ func TestGetContract_VerificationUnavailableIsRememberedBriefly(t *testing.T) {
 	}
 }
 
-// Only "verification unavailable" is remembered. Any other failure is still
-// retried on the next call, as before.
+// Only "verification unavailable" is remembered. Any other failure, including
+// a cancelled or timed-out request (a client that went away), is still retried
+// on the next call, so it never reaches other callers.
 func TestGetContract_OtherErrorsAreNotRemembered(t *testing.T) {
-	inner := &contractErrFake{err: errors.New("indexer down")}
-	p := NewProvider(inner)
-	ctx := context.Background()
+	for _, innerErr := range []error{errors.New("indexer down"), context.Canceled, context.DeadlineExceeded} {
+		inner := &contractErrFake{err: innerErr}
+		p := NewProvider(inner)
+		ctx := context.Background()
 
-	for i := 0; i < 2; i++ {
-		if _, err := p.GetContract(ctx, "0xabc"); err == nil {
-			t.Fatalf("call %d: want an error", i)
+		for i := 0; i < 2; i++ {
+			if _, err := p.GetContract(ctx, "0xabc"); !errors.Is(err, innerErr) {
+				t.Fatalf("%v, call %d: err = %v, want %v", innerErr, i, err, innerErr)
+			}
 		}
-	}
-	if inner.calls != 2 {
-		t.Fatalf("inner calls = %d, want 2 (other errors are not cached)", inner.calls)
+		if inner.calls != 2 {
+			t.Fatalf("%v: inner calls = %d, want 2 (not remembered)", innerErr, inner.calls)
+		}
 	}
 }

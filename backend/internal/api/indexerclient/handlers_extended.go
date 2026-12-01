@@ -364,10 +364,20 @@ func (p *Provider) GetContract(ctx context.Context, address string) (*types.Cont
 // verified. The store error itself is only logged (it can name the database
 // host and user). ErrChainDataNotAvailable means no store is configured, so
 // there is nothing to merge and the contract is truthfully unverified here.
+// A cancelled or timed-out request is not a store failure: it comes back as
+// the bare context error, so the provider cache does not remember it as
+// "verification unavailable" for other callers. The bare sentinel is returned
+// rather than vErr, which can carry the database host and user.
 func withVerification(address string, contract, verification *types.Contract, vErr error) (*types.Contract, error) {
 	if vErr != nil {
 		if errors.Is(vErr, api.ErrChainDataNotAvailable) {
 			return contract, nil
+		}
+		if errors.Is(vErr, context.Canceled) {
+			return nil, context.Canceled
+		}
+		if errors.Is(vErr, context.DeadlineExceeded) {
+			return nil, context.DeadlineExceeded
 		}
 		log.Warn("contract verification read failed", "address", address, "error", vErr)
 		return nil, api.ErrVerificationUnavailable

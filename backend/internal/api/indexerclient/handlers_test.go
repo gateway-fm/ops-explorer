@@ -5,6 +5,7 @@ package indexerclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -426,6 +427,21 @@ func TestWithVerification(t *testing.T) {
 		}
 		if c != nil {
 			t.Errorf("contract = %+v, want nil on error", c)
+		}
+	})
+	t.Run("a cancelled or timed-out read is a context error, not unavailable", func(t *testing.T) {
+		for _, ctxErr := range []error{context.Canceled, context.DeadlineExceeded} {
+			readErr := fmt.Errorf("failed to connect to `host=db-host user=app`: %w", ctxErr)
+			c, err := withVerification("0xc", &types.Contract{Address: "0xc"}, nil, readErr)
+			if err != ctxErr {
+				t.Errorf("err = %v, want the bare %v", err, ctxErr)
+			}
+			if errors.Is(err, api.ErrVerificationUnavailable) {
+				t.Errorf("err = %v must not be ErrVerificationUnavailable", err)
+			}
+			if c != nil {
+				t.Errorf("contract = %+v, want nil on error", c)
+			}
 		}
 	})
 	t.Run("no verification store means unverified, no error", func(t *testing.T) {
