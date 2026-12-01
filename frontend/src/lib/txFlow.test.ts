@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { FlowStep, FlowParticipant } from './api';
-import { arrowLabel, clampIndex, lanesFor, stepTone, visibleSteps } from './txFlow';
+import { arrowLabel, callBars, clampIndex, splitStepText, lanesFor, stepTone, visibleSteps } from './txFlow';
 
 const A = '0x' + '1'.repeat(40);
 const B = '0x' + '2'.repeat(40);
@@ -52,5 +52,37 @@ describe('txFlow helpers', () => {
     expect(clampIndex(-1, 3)).toBe(0);
     expect(clampIndex(5, 3)).toBe(2);
     expect(clampIndex(0, 0)).toBe(0);
+  });
+
+  it('runs a call bar through the steps nested under it', () => {
+    const steps = [
+      step({ index: 0, depth: 0 }), // outer call: rows 0..3
+      step({ index: 1, depth: 1 }), // inner call: rows 1..2
+      step({ index: 2, depth: 2, kind: 'event' }),
+      step({ index: 3, depth: 1, kind: 'token_transfer' }),
+      step({ index: 4, depth: 0, kind: 'event' }), // back at the top level
+      step({ index: 5, depth: 0 }), // a call with nothing under it: no bar
+    ];
+    expect(callBars(steps)).toEqual([{ row: 0, end: 3 }, { row: 1, end: 2 }]);
+    expect(callBars([])).toEqual([]);
+  });
+
+  it('splits a sentence into its addresses, names and function', () => {
+    const st = step({ from: A, to: B, method: 'deposit', text: 'The sender 0x1111…1111 called deposit on Vault' });
+    const parts = splitStepText(st, (a) => (a === B ? 'Vault' : undefined));
+    expect(parts).toEqual([
+      { kind: 'text', text: 'The sender ' },
+      { kind: 'address', text: '0x1111…1111', address: A },
+      { kind: 'text', text: ' called ' },
+      { kind: 'method', text: 'deposit' },
+      { kind: 'text', text: ' on ' },
+      { kind: 'address', text: 'Vault', address: B },
+    ]);
+    // An unknown event topic is shortened in the sentence; a name inside a word is not a match.
+    const topic = '0x' + 'ab'.repeat(32);
+    const ev = step({ kind: 'event', from: B, to: B, method: topic, text: `Vaulty: contract Vault reported event ${topic.slice(0, 10)}…` });
+    const evParts = splitStepText(ev, () => 'Vault');
+    expect(evParts.filter((x) => x.kind !== 'text').map((x) => x.text)).toEqual(['Vault', `${topic.slice(0, 10)}…`]);
+    expect(splitStepText(step({ text: 'plain' }), () => undefined)).toEqual([{ kind: 'text', text: 'plain' }]);
   });
 });
