@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { api } from '../lib/api';
 import type { TokenTransfer, Log, TxCategory } from '../lib/api';
@@ -53,13 +53,28 @@ function TxCategoryBadges({ categories }: { categories?: TxCategory[] }) {
 
 // Keyed by the hash, so moving to another transaction starts afresh: on the Overview
 // tab, with one page of each list rather than however many pages the last one showed.
+// The open tab lives in the URL (?tab=), so Back from a linked page returns to it.
 export function TransactionDetail() {
   const { hash } = useParams<{ hash: string }>();
   return <TransactionDetailView key={hash} hash={hash} />;
 }
 
+const TABS = ['overview', 'flow', 'logs', 'trace'] as const;
+type Tab = (typeof TABS)[number];
+const isTab = (t: string | null): t is Tab => !!t && (TABS as readonly string[]).includes(t);
+
 function TransactionDetailView({ hash }: { hash?: string }) {
-  const [activeTab, setActiveTab] = useState<'overview' | 'flow' | 'logs' | 'trace'>('overview');
+  const [params, setParams] = useSearchParams();
+  const tabParam = params.get('tab');
+  const activeTab: Tab = isTab(tabParam) ? tabParam : 'overview';
+  // Replace rather than push: switching tabs is not a page of its own in the history.
+  const setActiveTab = (t: Tab) =>
+    setParams((p) => {
+      const n = new URLSearchParams(p);
+      if (t === 'overview') n.delete('tab');
+      else n.set('tab', t);
+      return n;
+    }, { replace: true });
   const [showMore, setShowMore] = useState(false);
 
   const { data: tx, isLoading, error } = useQuery({
