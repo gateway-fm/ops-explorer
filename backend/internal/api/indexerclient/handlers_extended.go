@@ -355,7 +355,7 @@ func (p *Provider) GetContract(ctx context.Context, address string) (*types.Cont
 		return nil, err
 	}
 	verification, vErr := p.DirectDBProvider.GetContract(ctx, address)
-	return withVerification(mapContract(resp), verification, vErr)
+	return withVerification(address, mapContract(resp), verification, vErr)
 }
 
 // withVerification merges the verification-store lookup into the chain-facts
@@ -364,12 +364,12 @@ func (p *Provider) GetContract(ctx context.Context, address string) (*types.Cont
 // verified. The store error itself is only logged (it can name the database
 // host and user). ErrChainDataNotAvailable means no store is configured, so
 // there is nothing to merge and the contract is truthfully unverified here.
-func withVerification(contract, verification *types.Contract, vErr error) (*types.Contract, error) {
+func withVerification(address string, contract, verification *types.Contract, vErr error) (*types.Contract, error) {
 	if vErr != nil {
 		if errors.Is(vErr, api.ErrChainDataNotAvailable) {
 			return contract, nil
 		}
-		log.Warn("contract verification read failed", "error", vErr)
+		log.Warn("contract verification read failed", "address", address, "error", vErr)
 		return nil, api.ErrVerificationUnavailable
 	}
 	if verification != nil && verification.IsVerified {

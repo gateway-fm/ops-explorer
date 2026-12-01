@@ -416,7 +416,7 @@ func TestWithVerification(t *testing.T) {
 
 	t.Run("read error is returned, not reported as unverified", func(t *testing.T) {
 		readErr := errors.New("dial tcp db-host:5432: connection refused")
-		c, err := withVerification(&types.Contract{Address: "0xc"}, nil, readErr)
+		c, err := withVerification("0xc", &types.Contract{Address: "0xc"}, nil, readErr)
 		if !errors.Is(err, api.ErrVerificationUnavailable) {
 			t.Fatalf("err = %v, want api.ErrVerificationUnavailable", err)
 		}
@@ -429,19 +429,19 @@ func TestWithVerification(t *testing.T) {
 		}
 	})
 	t.Run("no verification store means unverified, no error", func(t *testing.T) {
-		c, err := withVerification(&types.Contract{Address: "0xc"}, nil, api.ErrChainDataNotAvailable)
+		c, err := withVerification("0xc", &types.Contract{Address: "0xc"}, nil, api.ErrChainDataNotAvailable)
 		if err != nil || c == nil || c.IsVerified {
 			t.Errorf("got (%+v, %v), want unverified contract and no error", c, err)
 		}
 	})
 	t.Run("no verification row means unverified", func(t *testing.T) {
-		c, err := withVerification(&types.Contract{Address: "0xc"}, nil, nil)
+		c, err := withVerification("0xc", &types.Contract{Address: "0xc"}, nil, nil)
 		if err != nil || c == nil || c.IsVerified {
 			t.Errorf("got (%+v, %v), want unverified contract and no error", c, err)
 		}
 	})
 	t.Run("verification row is merged", func(t *testing.T) {
-		c, err := withVerification(&types.Contract{Address: "0xc", Creator: "0xdeployer"}, verified, nil)
+		c, err := withVerification("0xc", &types.Contract{Address: "0xc", Creator: "0xdeployer"}, verified, nil)
 		if err != nil || c == nil || !c.IsVerified || c.ContractName == nil || *c.ContractName != name {
 			t.Fatalf("got (%+v, %v), want merged verified contract", c, err)
 		}

@@ -2,13 +2,23 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	lru "github.com/hashicorp/golang-lru/v2/expirable"
+
 	"explorer/internal/api"
 	"explorer/internal/types"
 )
+
+// contractUnavailableTTL is how long a contract whose verification status could
+// not be read answers api.ErrVerificationUnavailable from memory. Errors are
+// otherwise never cached, and list pages poll every few seconds and look up
+// every address in their rows: during a verification-store outage that would
+// repeat an indexer call, a database read and a warning per contract per poll.
+const contractUnavailableTTL = 15 * time.Second
 
 // SECURITY INVARIANT: cache keys are derived purely from method arguments —
 // request context (auth identity, scope) is NOT part of the key. This is
@@ -30,6 +40,10 @@ type CachingProvider struct {
 	history    *TTLCache[[]types.TxHistoryPoint]
 	contract   *TTLCache[*types.Contract]
 	gas        *TTLCache[gasResult]
+
+	// contractUnavailable remembers, briefly, addresses whose last lookup
+	// returned api.ErrVerificationUnavailable (see contractUnavailableTTL).
+	contractUnavailable *lru.LRU[string, struct{}]
 }
 
 type gasResult struct {
@@ -58,6 +72,8 @@ func NewProvider(inner api.DataProvider) *CachingProvider {
 		history:      New[[]types.TxHistoryPoint](64, 15*time.Second),
 		contract:     New[*types.Contract](10_000, 5*time.Minute),
 		gas:          New[gasResult](8, 3*time.Second),
+
+		contractUnavailable: lru.NewLRU[string, struct{}](10_000, nil, contractUnavailableTTL),
 	}
 }
 
@@ -96,13 +112,25 @@ func (p *CachingProvider) GetTransactionHistory(ctx context.Context, intervalSec
 
 func (p *CachingProvider) GetContract(ctx context.Context, address string) (*types.Contract, error) {
 	key := strings.ToLower(address)
-	return p.contract.Get(key, func() (*types.Contract, error) {
+	if _, ok := p.contractUnavailable.Get(key); ok {
+		return nil, api.ErrVerificationUnavailable
+	}
+	c, err := p.contract.Get(key, func() (*types.Contract, error) {
 		return p.DataProvider.GetContract(ctx, address)
 	})
+	if errors.Is(err, api.ErrVerificationUnavailable) {
+		p.contractUnavailable.Add(key, struct{}{})
+	}
+	return c, err
 }
 
+// InvalidateContract drops both the cached contract and any remembered
+// "verification unavailable" for it: a verification was just written, so the
+// next read should see it.
 func (p *CachingProvider) InvalidateContract(address string) {
-	p.contract.Delete(strings.ToLower(address))
+	key := strings.ToLower(address)
+	p.contract.Delete(key)
+	p.contractUnavailable.Remove(key)
 }
 
 func (p *CachingProvider) GetGasPrices(ctx context.Context, numBlocks int) (*uint64, *uint64, *uint64, *uint64, error) {
