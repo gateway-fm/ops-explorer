@@ -32,6 +32,32 @@ describe('TokenDetail', () => {
     expect(screen.getByText('Token Restricted')).toBeInTheDocument();
   });
 
+  describe('contract tab', () => {
+    const token = { address: addr, symbol: 'MK', name: 'Mock', decimals: 18, tokenType: 'ERC20', totalSupply: '1', holderCount: 0, transferCount: 0, blockNumber: 1, createdAt: '2024-01-01T00:00:00Z' };
+    function mountContractTab() {
+      return renderWithProviders(<TokenDetail />, { path: '/token/:address', initialEntries: [`/token/${addr}?tab=contract`] });
+    }
+
+    it('says the details are unavailable when the contract request fails', async () => {
+      server.use(
+        http.get(`${API}/tokens/${addr}`, () => HttpResponse.json(token)),
+        http.get(`${API}/addresses/${addr}/contract`, () => HttpResponse.text('contract verification status is unavailable', { status: 500 })),
+      );
+      mountContractTab();
+      expect(await screen.findByText('Contract details are unavailable right now. Try again later.')).toBeInTheDocument();
+      expect(screen.queryByText(/No contract metadata/)).not.toBeInTheDocument();
+    });
+
+    it('says there is no contract metadata on a 404', async () => {
+      server.use(
+        http.get(`${API}/tokens/${addr}`, () => HttpResponse.json(token)),
+        http.get(`${API}/addresses/${addr}/contract`, () => HttpResponse.text('contract not found', { status: 404 })),
+      );
+      mountContractTab();
+      expect(await screen.findByText('No contract metadata available for this address.')).toBeInTheDocument();
+    });
+  });
+
   it('renders not-found on a 404', async () => {
     server.use(http.get(`${API}/tokens/${addr}`, () => HttpResponse.json({ error: 'nope' }, { status: 404 })));
     mount();

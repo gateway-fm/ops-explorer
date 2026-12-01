@@ -211,8 +211,9 @@ describe('Address page — contract request fails', () => {
     expect(screen.queryByText(/No contract metadata/)).not.toBeInTheDocument();
   });
 
-  it('treats a 404 as no contract record, not as unavailable', async () => {
-    mockGetContract.mockReset().mockRejectedValue(new Error('API error: 404'));
+  it('shows "no contract metadata" when there is no contract record', async () => {
+    // api.getContract resolves null on a 404 (see lib/api.test.ts).
+    mockGetContract.mockReset().mockResolvedValue(null);
     renderAt(addr);
 
     fireEvent.click(await screen.findByTestId('tab-contract'));

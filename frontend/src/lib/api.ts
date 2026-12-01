@@ -545,7 +545,15 @@ export const api = {
     return fetchAPI<PaginatedResponse<Transaction>>(`/addresses/${address}/transactions?${params}`);
   },
 
-  getContract: (address: string) => fetchAPI<Contract>(`/addresses/${address}/contract`),
+  // Resolves null when the address has no contract record (404), e.g. a
+  // predeploy the indexer never saw created. Any other failure (such as an
+  // unreadable verification status) rejects, so callers can show "unknown"
+  // instead of "no record".
+  getContract: (address: string): Promise<Contract | null> =>
+    fetchAPI<Contract>(`/addresses/${address}/contract`).catch((e: unknown) => {
+      if (e instanceof Error && e.message === 'API error: 404') return null;
+      throw e;
+    }),
 
   // Returns a sol2uml class diagram (SVG markup) for a verified contract.
   getContractUML: async (address: string): Promise<string> => {

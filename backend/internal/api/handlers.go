@@ -300,8 +300,8 @@ func (s *Server) enrichTxAddresses(ctx context.Context, txs []types.Transaction)
 // lookupAddressInfo returns one entry per unique address — including EOAs
 // as {isContract: false} — so the frontend can distinguish "enrichment ran,
 // EOA" from "no enrichment". An address whose contract lookup failed gets no
-// entry, since it is unknown rather than an EOA. Fan-out is deduped + cached
-// by CachingProvider.
+// entry, since it is unknown rather than an EOA. Fan-out is deduped here and
+// cached by CachingProvider where one wraps the provider (not in privacy mode).
 func (s *Server) lookupAddressInfo(ctx context.Context, addrs []string) map[string]types.RowAddressInfo {
 	if len(addrs) == 0 {
 		return nil
