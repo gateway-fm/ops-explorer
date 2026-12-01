@@ -89,33 +89,27 @@ func TestMapTransaction_ContractCreation(t *testing.T) {
 	}
 }
 
-func TestMapTransaction_GasPrice(t *testing.T) {
-	cases := []struct {
-		name      string
-		gasPrice  *indexerv1.BigInt
-		effective *indexerv1.BigInt
-		want      uint64
-	}{
-		// Type-2: gas_price empty, the receipt's effective price is the real one.
-		{"eip1559 uses effective price", nil, &indexerv1.BigInt{Value: "1500000000"}, 1_500_000_000},
-		{"eip1559 with empty gas_price string", &indexerv1.BigInt{Value: ""}, &indexerv1.BigInt{Value: "7"}, 7},
-		{"legacy carries both", &indexerv1.BigInt{Value: "2000000000"}, &indexerv1.BigInt{Value: "2000000000"}, 2_000_000_000},
-		{"no receipt yet falls back to gas_price", &indexerv1.BigInt{Value: "3"}, nil, 3},
-		{"explicit zero effective price wins", &indexerv1.BigInt{Value: "4"}, &indexerv1.BigInt{Value: "0"}, 0},
-		{"unparseable effective falls back to gas_price", &indexerv1.BigInt{Value: "5"}, &indexerv1.BigInt{Value: "0x3b"}, 5},
+// The shape of a real type-2 response from the deployed indexer: gas_price
+// already holds the price paid (the node reports the effective price for a
+// mined transaction), and effective_gas_price is always sent empty. The
+// explorer must show gas_price, not zero.
+func TestMapTransaction_EIP1559GasPrice(t *testing.T) {
+	out := mapTransaction(&indexerv1.Transaction{
+		TxType:               2,
+		GasUsed:              50_000,
+		GasPrice:             &indexerv1.BigInt{Value: "7000"},
+		EffectiveGasPrice:    &indexerv1.BigInt{},
+		MaxFeePerGas:         &indexerv1.BigInt{Value: "14000"},
+		MaxPriorityFeePerGas: &indexerv1.BigInt{Value: "0"},
+	})
+	if out.GasPrice != 7000 {
+		t.Errorf("GasPrice = %d, want 7000", out.GasPrice)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			out := mapTransaction(&indexerv1.Transaction{
-				TxType:            2,
-				GasUsed:           21000,
-				GasPrice:          tc.gasPrice,
-				EffectiveGasPrice: tc.effective,
-			})
-			if out.GasPrice != tc.want {
-				t.Errorf("GasPrice = %d, want %d", out.GasPrice, tc.want)
-			}
-		})
+	if out.MaxFeePerGas == nil || *out.MaxFeePerGas != 14000 {
+		t.Errorf("MaxFeePerGas = %v, want 14000", out.MaxFeePerGas)
+	}
+	if out.MaxPriorityFeePerGas == nil || *out.MaxPriorityFeePerGas != 0 {
+		t.Errorf("MaxPriorityFeePerGas = %v, want 0", out.MaxPriorityFeePerGas)
 	}
 }
 
