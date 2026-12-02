@@ -113,7 +113,10 @@ export function Address() {
   const isContract = !!info?.isContract;
 
   // Always available regardless of which tab is active.
-  const { data: contract } = useQuery({
+  // getContract resolves null when there is no contract record. A failure
+  // (e.g. verification status unreadable) must not read as "no contract":
+  // the panels say the details are unavailable instead.
+  const { data: contract, isError: contractFailed } = useQuery({
     queryKey: ['contract', address],
     queryFn: () => api.getContract(address!),
     enabled: !!address && isContract,
@@ -326,6 +329,7 @@ export function Address() {
           <DetailsPanel
             info={info}
             contract={contract ?? null}
+            contractFailed={contractFailed}
             token={tokenInfo ?? null}
             tokenBalanceCount={tokenBalanceCount}
           />
@@ -380,6 +384,7 @@ export function Address() {
         {activeTab === 'contract' && (
           <ContractPanel
             contract={contract ?? null}
+            contractFailed={contractFailed}
             addressForVerifyLink={info.address}
             address={address!}
             subTab={contractSubTab}
@@ -683,11 +688,13 @@ function Tabs({
 function DetailsPanel({
   info,
   contract,
+  contractFailed,
   token,
   tokenBalanceCount,
 }: {
   info: import('../lib/api').AddressInfo;
   contract: Contract | null;
+  contractFailed: boolean;
   token: Token | null;
   tokenBalanceCount: number;
 }) {
@@ -762,6 +769,11 @@ function DetailsPanel({
           {contract.blockNumber.toLocaleString()}
         </Link>
       ),
+    });
+  } else if (contractFailed) {
+    rows.push({
+      label: 'Contract',
+      value: <span className="text-sm text-neutral-500">Contract details are unavailable right now.</span>,
     });
   }
 
@@ -1424,6 +1436,7 @@ function TopicRow({ label, value }: { label: string; value: string }) {
 
 function ContractPanel({
   contract,
+  contractFailed,
   addressForVerifyLink,
   address,
   subTab,
@@ -1437,6 +1450,7 @@ function ContractPanel({
   cancelConnect,
 }: {
   contract: Contract | null;
+  contractFailed: boolean;
   addressForVerifyLink: string;
   address: string;
   subTab: ContractSubTab;
@@ -1450,7 +1464,15 @@ function ContractPanel({
   cancelConnect: () => void;
 }) {
   if (!contract) {
-    return <PanelShell><EmptyRow>No contract metadata available for this address.</EmptyRow></PanelShell>;
+    return (
+      <PanelShell>
+        <EmptyRow>
+          {contractFailed
+            ? 'Contract details are unavailable right now. Try again later.'
+            : 'No contract metadata available for this address.'}
+        </EmptyRow>
+      </PanelShell>
+    );
   }
 
   const subItems: { id: ContractSubTab; label: string; icon: React.ReactNode; disabled?: boolean; title?: string }[] = [

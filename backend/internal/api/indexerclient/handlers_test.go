@@ -4,7 +4,10 @@ package indexerclient
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -16,6 +19,7 @@ import (
 
 	indexerv1 "explorer/gen/go/chain_indexer/v1"
 	"explorer/internal/api"
+	"explorer/internal/types"
 )
 
 // Contract tests for Provider handlers. These spin up an in-process gRPC
@@ -405,6 +409,62 @@ func TestProvider_GetContract(t *testing.T) {
 	if c.IsVerified {
 		t.Error("IsVerified should default to false on chain-indexer response")
 	}
+}
+
+func TestWithVerification(t *testing.T) {
+	name := "Token"
+	verified := &types.Contract{IsVerified: true, ContractName: &name}
+
+	t.Run("read error is returned, not reported as unverified", func(t *testing.T) {
+		readErr := errors.New("dial tcp db-host:5432: connection refused")
+		c, err := withVerification("0xc", &types.Contract{Address: "0xc"}, nil, readErr)
+		if !errors.Is(err, api.ErrVerificationUnavailable) {
+			t.Fatalf("err = %v, want api.ErrVerificationUnavailable", err)
+		}
+		// The store error can name the database host; it must not reach clients.
+		if strings.Contains(err.Error(), "db-host") {
+			t.Errorf("err %q leaks the store error", err)
+		}
+		if c != nil {
+			t.Errorf("contract = %+v, want nil on error", c)
+		}
+	})
+	t.Run("a cancelled or timed-out read is a context error, not unavailable", func(t *testing.T) {
+		for _, ctxErr := range []error{context.Canceled, context.DeadlineExceeded} {
+			readErr := fmt.Errorf("failed to connect to `host=db-host user=app`: %w", ctxErr)
+			c, err := withVerification("0xc", &types.Contract{Address: "0xc"}, nil, readErr)
+			if err != ctxErr {
+				t.Errorf("err = %v, want the bare %v", err, ctxErr)
+			}
+			if errors.Is(err, api.ErrVerificationUnavailable) {
+				t.Errorf("err = %v must not be ErrVerificationUnavailable", err)
+			}
+			if c != nil {
+				t.Errorf("contract = %+v, want nil on error", c)
+			}
+		}
+	})
+	t.Run("no verification store means unverified, no error", func(t *testing.T) {
+		c, err := withVerification("0xc", &types.Contract{Address: "0xc"}, nil, api.ErrChainDataNotAvailable)
+		if err != nil || c == nil || c.IsVerified {
+			t.Errorf("got (%+v, %v), want unverified contract and no error", c, err)
+		}
+	})
+	t.Run("no verification row means unverified", func(t *testing.T) {
+		c, err := withVerification("0xc", &types.Contract{Address: "0xc"}, nil, nil)
+		if err != nil || c == nil || c.IsVerified {
+			t.Errorf("got (%+v, %v), want unverified contract and no error", c, err)
+		}
+	})
+	t.Run("verification row is merged", func(t *testing.T) {
+		c, err := withVerification("0xc", &types.Contract{Address: "0xc", Creator: "0xdeployer"}, verified, nil)
+		if err != nil || c == nil || !c.IsVerified || c.ContractName == nil || *c.ContractName != name {
+			t.Fatalf("got (%+v, %v), want merged verified contract", c, err)
+		}
+		if c.Creator != "0xdeployer" {
+			t.Errorf("chain facts lost: Creator = %q", c.Creator)
+		}
+	})
 }
 
 func TestProvider_Search(t *testing.T) {

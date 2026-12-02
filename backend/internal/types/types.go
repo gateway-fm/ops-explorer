@@ -231,9 +231,13 @@ type ChainStats struct {
 	PrivacyEnabled    bool    `json:"privacyEnabled"`
 }
 
+// RowAddressInfo is what a list page knows about an address in its rows.
+// Unknown means the lookup was tried and failed: IsContract and Name say
+// nothing then, and clients must not look the address up again themselves.
 type RowAddressInfo struct {
 	IsContract bool   `json:"isContract"`
 	Name       string `json:"name,omitempty"`
+	Unknown    bool   `json:"unknown,omitempty"`
 }
 
 type PaginatedResponse[T any] struct {

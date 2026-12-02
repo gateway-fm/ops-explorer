@@ -23,13 +23,16 @@ package indexerclient
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	indexerv1 "explorer/gen/go/chain_indexer/v1"
+	"explorer/internal/api"
 	"explorer/internal/types"
+	"explorer/pkg/log"
 )
 
 // isUnavailable returns true if err is a gRPC Unavailable — used to
@@ -351,10 +354,35 @@ func (p *Provider) GetContract(ctx context.Context, address string) (*types.Cont
 		}
 		return nil, err
 	}
-	contract := mapContract(resp)
-
 	verification, vErr := p.DirectDBProvider.GetContract(ctx, address)
-	if vErr == nil && verification != nil && verification.IsVerified {
+	return withVerification(address, mapContract(resp), verification, vErr)
+}
+
+// withVerification merges the verification-store lookup into the chain-facts
+// contract. A failed read returns api.ErrVerificationUnavailable: reporting the
+// contract as unverified would show "Verified: No" for a contract that may be
+// verified. The store error itself is only logged (it can name the database
+// host and user). ErrChainDataNotAvailable means no store is configured, so
+// there is nothing to merge and the contract is truthfully unverified here.
+// A cancelled or timed-out request is not a store failure: it comes back as
+// the bare context error, not "verification unavailable" and not a warning.
+// The bare sentinel is returned rather than vErr, which can carry the database
+// host and user.
+func withVerification(address string, contract, verification *types.Contract, vErr error) (*types.Contract, error) {
+	if vErr != nil {
+		if errors.Is(vErr, api.ErrChainDataNotAvailable) {
+			return contract, nil
+		}
+		if errors.Is(vErr, context.Canceled) {
+			return nil, context.Canceled
+		}
+		if errors.Is(vErr, context.DeadlineExceeded) {
+			return nil, context.DeadlineExceeded
+		}
+		log.Warn("contract verification read failed", "address", address, "error", vErr)
+		return nil, api.ErrVerificationUnavailable
+	}
+	if verification != nil && verification.IsVerified {
 		mergeVerification(contract, verification)
 	}
 	return contract, nil

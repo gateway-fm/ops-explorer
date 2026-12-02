@@ -75,3 +75,21 @@ describe('fetchAPI error normalization', () => {
     expect((caught as Error).message.includes('403')).toBe(true);
   });
 });
+
+// getContract: a 404 means "no contract record" and resolves null; any other
+// failure rejects, so pages can say "unavailable" instead of "no record".
+describe('api.getContract', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('resolves null on a 404', async () => {
+    vi.stubGlobal('fetch', mockFetchOnce(404, { error: 'contract not found' }));
+    await expect(api.getContract('0xc')).resolves.toBeNull();
+  });
+
+  it('rejects on a 500', async () => {
+    vi.stubGlobal('fetch', mockFetchOnce(500, 'contract verification status is unavailable'));
+    await expect(api.getContract('0xc')).rejects.toThrow('500');
+  });
+});

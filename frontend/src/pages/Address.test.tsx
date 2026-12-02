@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route, useNavigate } from 'react-router-dom';
@@ -159,6 +159,51 @@ describe('Address page — overview', () => {
     });
     fireEvent.click(screen.getByTestId('tab-tokens'));
     expect(screen.getByText(/token balances are unavailable/i)).toBeInTheDocument();
+  });
+
+  it('shows the token-transfer count when the API has one', async () => {
+    mockGetAddress.mockResolvedValue({ address: addr, balance: '0', txCount: 0, isContract: false, tokenTransferCount: 3, internalTxCount: 0 });
+    mockGetBalances.mockResolvedValue([]);
+
+    renderAt(addr);
+
+    await waitFor(() => expect(screen.getByTestId('address-overview')).toHaveTextContent('3 token transfers'));
+    fireEvent.click(screen.getByTestId('tab-transactions'));
+    expect(screen.getByTestId('tab-count-transfers')).toHaveTextContent('3');
+    expect(await screen.findByText('View 3 token transfers →')).toBeInTheDocument();
+  });
+});
+
+describe('Address page — contract request fails', () => {
+  const addr = '0x' + 'c'.repeat(40);
+  beforeEach(() => {
+    mockGetAddress.mockReset().mockResolvedValue({
+      address: addr, balance: '0', txCount: 0, isContract: true, tokenTransferCount: 0, internalTxCount: 0,
+    });
+    mockGetBalances.mockReset().mockResolvedValue([]);
+    mockGetContract.mockReset().mockRejectedValue(new Error('API error: 500'));
+  });
+  afterEach(() => {
+    mockGetContract.mockReset().mockResolvedValue(null);
+  });
+
+  it('says the contract details are unavailable instead of "no contract metadata"', async () => {
+    renderAt(addr);
+
+    await waitFor(() => expect(screen.getByText('Contract details are unavailable right now.')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('tab-contract'));
+    expect(await screen.findByText(/Contract details are unavailable right now\. Try again later\./)).toBeInTheDocument();
+    expect(screen.queryByText(/No contract metadata/)).not.toBeInTheDocument();
+  });
+
+  it('shows "no contract metadata" when there is no contract record', async () => {
+    // api.getContract resolves null on a 404 (see lib/api.test.ts).
+    mockGetContract.mockReset().mockResolvedValue(null);
+    renderAt(addr);
+
+    fireEvent.click(await screen.findByTestId('tab-contract'));
+    expect(await screen.findByText('No contract metadata available for this address.')).toBeInTheDocument();
+    expect(screen.queryByText(/unavailable right now/)).not.toBeInTheDocument();
   });
 });
 

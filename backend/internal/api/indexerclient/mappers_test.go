@@ -89,6 +89,30 @@ func TestMapTransaction_ContractCreation(t *testing.T) {
 	}
 }
 
+// The shape of a real type-2 response from the deployed indexer: gas_price
+// already holds the price paid (the node reports the effective price for a
+// mined transaction), and effective_gas_price is always sent empty. The
+// explorer must show gas_price, not zero.
+func TestMapTransaction_EIP1559GasPrice(t *testing.T) {
+	out := mapTransaction(&indexerv1.Transaction{
+		TxType:               2,
+		GasUsed:              50_000,
+		GasPrice:             &indexerv1.BigInt{Value: "7000"},
+		EffectiveGasPrice:    &indexerv1.BigInt{},
+		MaxFeePerGas:         &indexerv1.BigInt{Value: "14000"},
+		MaxPriorityFeePerGas: &indexerv1.BigInt{Value: "0"},
+	})
+	if out.GasPrice != 7000 {
+		t.Errorf("GasPrice = %d, want 7000", out.GasPrice)
+	}
+	if out.MaxFeePerGas == nil || *out.MaxFeePerGas != 14000 {
+		t.Errorf("MaxFeePerGas = %v, want 14000", out.MaxFeePerGas)
+	}
+	if out.MaxPriorityFeePerGas == nil || *out.MaxPriorityFeePerGas != 0 {
+		t.Errorf("MaxPriorityFeePerGas = %v, want 0", out.MaxPriorityFeePerGas)
+	}
+}
+
 func TestMapTransaction_TokenTransferCategory(t *testing.T) {
 	in := &indexerv1.Transaction{
 		Hash: "0xtx",
@@ -183,6 +207,16 @@ func TestMapAddressStats(t *testing.T) {
 	}
 	if out.LastSeen == nil || *out.LastSeen != 200 {
 		t.Errorf("LastSeen: %v", out.LastSeen)
+	}
+}
+
+// The indexer fills token_count with the address's token-transfer count, not
+// the number of distinct tokens: an address with two transfers of one token
+// gets token_count 2. The explorer must keep that number.
+func TestMapAddressStats_TokenTransferCount(t *testing.T) {
+	out := mapAddressStats(&indexerv1.Address{TokenCount: 2})
+	if out.TokenTransferCount != 2 {
+		t.Errorf("TokenTransferCount = %d, want 2", out.TokenTransferCount)
 	}
 }
 

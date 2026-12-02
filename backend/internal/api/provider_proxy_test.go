@@ -115,3 +115,27 @@ func TestProxyProvider_EmptyData(t *testing.T) {
 		t.Errorf("unexpected data marshal %s", b)
 	}
 }
+
+// A proxy 404 for a contract is "not found" (nil, nil), not an error, so the
+// row enrichment still records the address and the contract endpoint answers
+// 404 rather than 500. Other failures stay errors.
+func TestProxyProvider_GetContract_NotFoundIsNil(t *testing.T) {
+	status := http.StatusNotFound
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	ctx := context.WithValue(context.Background(), rpc.ContextKeyAuthToken, "viewer-jwt")
+	p := NewProxyDataProvider(srv.URL)
+
+	c, err := p.GetContract(ctx, "0xc")
+	if err != nil || c != nil {
+		t.Errorf("404: got (%+v, %v), want (nil, nil)", c, err)
+	}
+
+	status = http.StatusInternalServerError
+	c, err = p.GetContract(ctx, "0xc")
+	if err == nil || c != nil {
+		t.Errorf("500: got (%+v, %v), want (nil, error)", c, err)
+	}
+}

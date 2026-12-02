@@ -299,7 +299,10 @@ func (s *Server) enrichTxAddresses(ctx context.Context, txs []types.Transaction)
 
 // lookupAddressInfo returns one entry per unique address — including EOAs
 // as {isContract: false} — so the frontend can distinguish "enrichment ran,
-// EOA" from "no enrichment". Fan-out is deduped + cached by CachingProvider.
+// EOA" from "no enrichment". An address whose contract lookup failed gets
+// {unknown: true}: it was tried, so the frontend must not retry it per row,
+// and it is not claimed to be an EOA. Fan-out is deduped here and cached by
+// CachingProvider where one wraps the provider (not in privacy mode).
 func (s *Server) lookupAddressInfo(ctx context.Context, addrs []string) map[string]types.RowAddressInfo {
 	if len(addrs) == 0 {
 		return nil
@@ -321,8 +324,12 @@ func (s *Server) lookupAddressInfo(ctx context.Context, addrs []string) map[stri
 		go func(addr string) {
 			defer wg.Done()
 			contract, err := s.provider.GetContract(ctx, addr)
+			if err != nil {
+				resCh <- entry{key: addr, info: types.RowAddressInfo{Unknown: true}}
+				return
+			}
 			info := types.RowAddressInfo{}
-			if err == nil && contract != nil {
+			if contract != nil {
 				info.IsContract = true
 				if contract.IsVerified && contract.ContractName != nil {
 					info.Name = *contract.ContractName

@@ -186,6 +186,8 @@ func mapAddressStats(a *indexerv1.Address) *types.AddressStats {
 	}
 	first := a.GetFirstSeenBlock()
 	last := a.GetLastSeenBlock()
+	// The indexer fills token_count with the address's token-transfer count
+	// (despite the proto comment calling it the number of distinct tokens).
 	return &types.AddressStats{
 		Address:            a.GetAddress(),
 		TxCount:            int(a.GetTxCountIn() + a.GetTxCountOut()),
