@@ -223,12 +223,13 @@ type AddressInfo struct {
 }
 
 type ChainStats struct {
-	TotalBlocks       int64   `json:"totalBlocks"`
-	TotalTransactions int64   `json:"totalTransactions"`
-	TotalAddresses    int64   `json:"totalAddresses"`
-	TotalTokens       int64   `json:"totalTokens"`
-	AvgBlockTime      float64 `json:"avgBlockTime"`
-	PrivacyEnabled    bool    `json:"privacyEnabled"`
+	TotalBlocks       int64    `json:"totalBlocks"`
+	TotalTransactions int64    `json:"totalTransactions"`
+	TotalAddresses    int64    `json:"totalAddresses"`
+	TotalTokens       int64    `json:"totalTokens"`
+	AvgBlockTime      float64  `json:"avgBlockTime"`
+	PrivacyEnabled    bool     `json:"privacyEnabled"`
+	Unavailable       []string `json:"unavailable,omitempty"`
 }
 
 // RowAddressInfo is what a list page knows about an address in its rows.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,25 +28,65 @@ const sourcifyAPIBase = "https://sourcify.dev/server"
 const defaultLimit = 25
 
 func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
-	stats, err := s.provider.GetChainStats(r.Context())
-	if err != nil {
-		// Return minimal stats rather than failing — privacyEnabled must still be
-		// set correctly so the frontend shows the login button even when the
-		// explorer data store is unavailable.
-		stats = &types.ChainStats{}
+	privacyEnabled := s.privacyClient != nil
+	ctx := r.Context()
+	if privacyEnabled {
+		w.Header().Set("Cache-Control", "private, no-store")
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 750*time.Millisecond)
+		defer cancel()
 	}
-	stats.PrivacyEnabled = s.privacyClient != nil
+	upstream, err := s.provider.GetChainStats(ctx)
+	var stats types.ChainStats
+	if err != nil || upstream == nil {
+		stats.Unavailable = []string{"totalBlocks", "totalTransactions", "totalAddresses", "totalTokens", "avgBlockTime"}
+	} else {
+		stats = *upstream
+		stats.Unavailable = slices.Clone(upstream.Unavailable)
+	}
+	stats.PrivacyEnabled = privacyEnabled
+	if privacyEnabled {
+		suppressed := []string{"totalTokens"}
+		if _, viewingAs := ImpersonationFromContext(ctx); viewingAs {
+			// Older proxies can return totals for the target across organizations.
+			suppressed = append(suppressed, "totalTransactions", "totalAddresses")
+		}
+		for _, field := range suppressed {
+			if !slices.Contains(stats.Unavailable, field) {
+				stats.Unavailable = append(stats.Unavailable, field)
+			}
+		}
+	}
 
 	// In privacy mode, totalTransactions / totalAddresses flow through from
 	// the privacy proxy (RBAC-scoped per caller). totalBlocks and
 	// avgBlockTime are public chain-level facts, so we pull them straight
 	// from the node via RPC instead of relying on the proxy's view.
 	if stats.PrivacyEnabled && s.rpc != nil {
-		if total, avg, ok := publicChainFactsFromRPC(r.Context(), s.rpc); ok {
+		rpcCtx, cancel := context.WithTimeout(r.Context(), 200*time.Millisecond)
+		defer cancel()
+		if total, avg, ok := publicChainFactsFromRPC(rpcCtx, s.rpc); ok {
 			stats.TotalBlocks = total
 			if avg > 0 {
 				stats.AvgBlockTime = avg
 			}
+			stats.Unavailable = slices.DeleteFunc(stats.Unavailable, func(field string) bool {
+				return field == "totalBlocks" || (field == "avgBlockTime" && avg > 0)
+			})
+		}
+	}
+	for _, field := range stats.Unavailable {
+		switch field {
+		case "totalBlocks":
+			stats.TotalBlocks = 0
+		case "totalTransactions":
+			stats.TotalTransactions = 0
+		case "totalAddresses":
+			stats.TotalAddresses = 0
+		case "totalTokens":
+			stats.TotalTokens = 0
+		case "avgBlockTime":
+			stats.AvgBlockTime = 0
 		}
 	}
 	writeJSON(w, stats)
