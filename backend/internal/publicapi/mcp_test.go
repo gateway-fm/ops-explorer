@@ -172,6 +172,16 @@ func TestMCP_ToolsMatchMarkdownPages(t *testing.T) {
 	}
 }
 
+// get_transaction on a pruned transaction carries the same notes as its page.
+func TestMCP_PrunedTransaction(t *testing.T) {
+	_, ts := mcpTestServer(t, prunedTxProvider{&mdProvider{}}, 1000, "https://explorer.example")
+	got, isErr := mcpCall(t, mcpConnect(t, ts.URL, mcpTestKey), "get_transaction", map[string]any{"hash": mdTxHash})
+	if isErr {
+		t.Fatalf("tool error: %s", got)
+	}
+	assertPrunedTxPage(t, got)
+}
+
 func TestMCP_Search(t *testing.T) {
 	_, ts := mcpTestServer(t, &mdProvider{}, 1000, "https://explorer.example")
 	cs := mcpConnect(t, ts.URL, mcpTestKey)

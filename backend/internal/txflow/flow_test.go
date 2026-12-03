@@ -382,6 +382,24 @@ func TestLoad(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// A transaction the indexer answered from the node has no stored internal calls,
+// events or transfers: the flow says steps may be missing instead of looking complete.
+func TestLoadServedFromNode(t *testing.T) {
+	in := complexInput()
+	in.Internal, in.Logs, in.Transfers = nil, nil, nil
+	src := &fakeSource{in: in}
+
+	f, err := Load(context.Background(), src, "0xabc", Options{})
+	require.NoError(t, err)
+	assert.NotContains(t, f.Notes, PrunedNote, "an indexed transaction is not marked")
+
+	src.in.Tx.ServedFromNode = true
+	f, err = Load(context.Background(), src, "0xabc", Options{})
+	require.NoError(t, err)
+	assert.Contains(t, f.Notes, PrunedNote)
+	assert.NotContains(t, strings.Join(f.Notes, " "), "No internal calls are recorded", "the two explanations exclude each other")
+}
+
 func TestLoadBoundsMetadataLookups(t *testing.T) {
 	var internal []types.InternalTransaction
 	for i := 0; i < 300; i++ {

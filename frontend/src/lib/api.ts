@@ -227,7 +227,8 @@ export interface InternalTransaction {
 }
 
 // Transaction flow (GET /transactions/{hash}/flow): the transaction as ordered
-// plain-language steps, built by the backend from indexed data only.
+// plain-language steps, built by the backend from the indexer's stored data (notes
+// say when steps may be missing).
 export type FlowStepKind = 'call' | 'create' | 'value_transfer' | 'token_transfer' | 'event';
 
 export interface FlowParticipant {

@@ -28,8 +28,9 @@ func IsNotFound(err error) bool {
 }
 
 // handleGetTransactionFlow returns the transaction as ordered plain-language steps.
-// It reads only indexed data through the provider, so it never triggers a trace or
-// an on-demand index of the block.
+// It reads the indexer's stored data through the provider and never triggers a trace
+// or an on-demand index of the block. For a transaction whose block is pruned from the
+// index, the flow notes that steps may be missing (see txflow.Load).
 func (s *Server) handleGetTransactionFlow(w http.ResponseWriter, r *http.Request) {
 	hash, ok := NormalizeTxHash(chi.URLParam(r, "hash"))
 	if !ok {

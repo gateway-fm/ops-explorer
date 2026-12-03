@@ -10,7 +10,8 @@ import (
 )
 
 // handleGetTransactionFlow returns the transaction as ordered plain-language steps,
-// built only from indexed data.
+// built from the indexer's stored data with no trace call. For a transaction whose
+// block is pruned from the index, the flow notes that steps may be missing.
 func (s *Server) handleGetTransactionFlow(w http.ResponseWriter, r *http.Request) {
 	hash, ok := api.NormalizeTxHash(chi.URLParam(r, "hash"))
 	if !ok {

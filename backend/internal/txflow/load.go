@@ -37,6 +37,11 @@ const (
 // Load reads a transaction's stored data and builds its flow. A missing transaction
 // returns an error from the source or ErrNotFound. Internal calls that cannot be read
 // degrade the flow to events and transfers instead of failing it.
+//
+// Load makes no trace or RPC call of its own. An indexer that serves pruned history
+// from the node can answer the transaction itself from there; its internal calls,
+// events and token transfers are then not stored, and Build notes that the flow may
+// be missing steps (types.Transaction.ServedFromNode).
 func Load(ctx context.Context, src Source, hash string, opts Options) (*Flow, error) {
 	tx, err := src.GetTransaction(ctx, hash)
 	if err != nil {

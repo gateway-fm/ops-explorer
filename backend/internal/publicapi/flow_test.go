@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"explorer/internal/api"
+	"explorer/internal/txflow"
 	"explorer/internal/types"
 )
 
@@ -46,5 +47,21 @@ func TestTransactionFlowRoute(t *testing.T) {
 	s = tcServer(&flowProvider{})
 	if w := tcReq(s, "/api/v1/transactions/"+hash+"/flow", "10.9.0.3:1"); w.Code != http.StatusNotFound {
 		t.Fatalf("missing tx status %d", w.Code)
+	}
+}
+
+// A transaction the indexer answered from the node gets the note that steps may be missing.
+func TestTransactionFlowRouteServedFromNode(t *testing.T) {
+	hash := "0x" + strings.Repeat("ab", 32)
+	to := "0x2222222222222222222222222222222222222222"
+	tx := &types.Transaction{Hash: hash, From: to, To: &to, Value: "0", InputData: "0xa9059cbb", Status: 1}
+	s := tcServer(&flowProvider{tx: tx})
+	if w := tcReq(s, "/api/v1/transactions/"+hash+"/flow", "10.9.1.1:1"); strings.Contains(w.Body.String(), txflow.PrunedNote) {
+		t.Fatalf("indexed transaction carries the pruned note: %s", w.Body.String())
+	}
+	tx.ServedFromNode = true
+	w := tcReq(s, "/api/v1/transactions/"+hash+"/flow", "10.9.1.2:1")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), txflow.PrunedNote) {
+		t.Fatalf("status %d, want the pruned note: %s", w.Code, w.Body.String())
 	}
 }

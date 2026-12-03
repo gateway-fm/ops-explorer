@@ -5,9 +5,27 @@ package indexerclient
 import (
 	"context"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
+
 	indexerv1 "explorer/gen/go/chain_indexer/v1"
 	"explorer/internal/types"
 )
+
+// sourceHeader is the response header the indexer sets to "node" when it answers
+// from the node because the requested block is pruned from its index (indexer
+// docs/API.md, PRUNED_LOOKUP).
+const sourceHeader = "x-indexer-source"
+
+// servedFromNode reports whether the indexer marked a response as answered from the node.
+func servedFromNode(md metadata.MD) bool {
+	for _, v := range md.Get(sourceHeader) {
+		if v == "node" {
+			return true
+		}
+	}
+	return false
+}
 
 // Ported methods. Each overrides the corresponding embedded
 // *api.DirectDBProvider method via Go method shadowing.
@@ -67,15 +85,23 @@ func (p *Provider) GetBlocks(ctx context.Context, limit int, beforeBlock *uint64
 
 // ----- Transactions -----
 
+// GetTransaction marks a transaction the indexer answered from the node (its block is
+// pruned), since that transaction's logs, token transfers and internal calls then read
+// as empty.
 func (p *Provider) GetTransaction(ctx context.Context, hash string) (*types.Transaction, error) {
-	resp, err := p.client.GetTransaction(ctx, &indexerv1.GetTransactionRequest{Hash: hash})
+	var hdr metadata.MD
+	resp, err := p.client.GetTransaction(ctx, &indexerv1.GetTransactionRequest{Hash: hash}, grpc.Header(&hdr))
 	if err != nil {
 		if isNotFound(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	return mapTransaction(resp), nil
+	tx := mapTransaction(resp)
+	if tx != nil {
+		tx.ServedFromNode = servedFromNode(hdr)
+	}
+	return tx, nil
 }
 
 // GetTransactionWithCategories mirrors GetTransaction on the indexer —
