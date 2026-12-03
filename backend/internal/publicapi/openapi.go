@@ -69,7 +69,7 @@ func buildPaths() map[string]any {
 			}, arrayOf(ref("InternalTransaction"))),
 		},
 		"/transactions/{hash}/flow": map[string]any{
-			"get": endpoint("Get transaction flow", "Returns the transaction as ordered plain-language steps: calls, native and token transfers, and events. Built only from indexed data; capped at 250 steps.", []param{
+			"get": endpoint("Get transaction flow", "Returns the transaction as ordered plain-language steps: calls, native and token transfers, and events. Built from the indexer's stored data, with no trace call; capped at 250 steps. When the transaction's block is pruned from the index, notes says steps may be missing.", []param{
 				pathParam("hash", "string", "Transaction hash"),
 			}, ref("TransactionFlow")),
 		},

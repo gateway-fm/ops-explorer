@@ -247,6 +247,10 @@ func (s *Server) mdHome(ctx context.Context, d *mdDoc, _ string, _ url.Values) e
 
 const mdStatsUnavailable = "Network totals are unavailable right now."
 
+// mdPrunedList stands in for a transaction's token transfers, internal transactions
+// and logs when its block is pruned from the index.
+const mdPrunedList = "Not available: this transaction's block is no longer kept in the explorer's index."
+
 // statsFields lists the chain totals the indexer provides. TotalTokens is
 // not among them (it is always zero there), so it is not shown.
 func statsFields(st *types.ChainStats) []mdField {
@@ -582,6 +586,33 @@ func (s *Server) mdTransaction(ctx context.Context, d *mdDoc, id string, _ url.V
 
 	s.mdFlow(ctx, d, txflow.Input{Tx: *tx, Internal: internal, Logs: logs, Transfers: transfers})
 
+	if tx.ServedFromNode {
+		// The block is pruned from the index: these lists are not stored, so an empty
+		// one does not mean the transaction had none.
+		for _, h := range []string{"Token transfers", "Internal transactions", "Logs"} {
+			d.h2(h)
+			d.para(mdPrunedList)
+		}
+	} else {
+		s.mdTxLists(d, transfers, internal, logs, meta)
+	}
+
+	d.h2("Input data")
+	in := strings.TrimSpace(tx.InputData)
+	if in == "" || in == "0x" {
+		d.para("None.")
+	} else {
+		if len(in) > mdMaxInputBytes*2 {
+			d.para(fmt.Sprintf("First %d of %d bytes.", mdMaxInputBytes, (len(in)-2)/2))
+			in = in[:mdMaxInputBytes*2+2]
+		}
+		d.code("", in)
+	}
+	return nil
+}
+
+// mdTxLists writes a transaction's token transfers, internal transactions and logs.
+func (s *Server) mdTxLists(d *mdDoc, transfers []types.TokenTransfer, internal []types.InternalTransaction, logs []types.Log, meta map[string]*types.Token) {
 	d.h2(fmt.Sprintf("Token transfers (%d)", len(transfers)))
 	if len(transfers) > 0 {
 		shown := transfers
@@ -634,19 +665,6 @@ func (s *Server) mdTransaction(ctx context.Context, d *mdDoc, id string, _ url.V
 			mdField{"Data", "`" + mdCodeSpan(l.Data) + "`"},
 		)
 	}
-
-	d.h2("Input data")
-	in := strings.TrimSpace(tx.InputData)
-	if in == "" || in == "0x" {
-		d.para("None.")
-	} else {
-		if len(in) > mdMaxInputBytes*2 {
-			d.para(fmt.Sprintf("First %d of %d bytes.", mdMaxInputBytes, (len(in)-2)/2))
-			in = in[:mdMaxInputBytes*2+2]
-		}
-		d.code("", in)
-	}
-	return nil
 }
 
 // transfersTable renders token transfers. withTx adds a transaction column

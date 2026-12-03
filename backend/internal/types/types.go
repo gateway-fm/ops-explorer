@@ -88,6 +88,10 @@ type Transaction struct {
 	TxCategories          []string          `json:"txCategories,omitempty"`
 	TokenTransferCount    int               `json:"tokenTransferCount,omitempty"`
 	AddressMetadata       map[string]string `json:"addressMetadata,omitempty"`
+	// ServedFromNode is set when the indexer answered from the node because the
+	// transaction's block is pruned from its index. Its logs, token transfers and
+	// internal calls are then not stored and read as empty lists, not as an error.
+	ServedFromNode bool `json:"-"`
 }
 
 type Token struct {

@@ -319,6 +319,11 @@ func formatUnits(v *big.Int, decimals int) string {
 	return out
 }
 
+// PrunedNote explains a flow for a transaction whose block is pruned from the index:
+// the transaction itself comes from the node, but its internal calls, events and
+// token transfers are not stored, so the flow can be missing steps.
+const PrunedNote = "This transaction's block is no longer kept in the explorer's index, so its internal calls, events and token transfers are not available. Only the transaction itself is shown, and steps may be missing."
+
 // summary is one sentence on what the transaction did.
 func summary(tx types.Transaction, frames []*frame, logs []types.Log, transfers []types.TokenTransfer, n *namer, currency string, partial bool) string {
 	root := frameStep(frames[0], n, currency)
@@ -376,6 +381,8 @@ func notes(in Input, f *Flow, hasLogs bool, n *namer) []string {
 	}
 	calledContract := tx.To != nil && n.contract(*tx.To) != nil || len(strings.TrimPrefix(tx.InputData, "0x")) >= 8
 	switch {
+	case tx.ServedFromNode:
+		out = append(out, PrunedNote)
 	case in.InternalUnavailable:
 		out = append(out, "Internal calls could not be read; showing events and token transfers only.")
 	case !f.HasCallData && calledContract:

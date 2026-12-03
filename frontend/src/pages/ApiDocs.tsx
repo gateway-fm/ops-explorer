@@ -171,7 +171,7 @@ const endpointGroups: EndpointGroup[] = [
       {
         method: 'GET',
         path: '/api/v1/transactions/{hash}/flow',
-        description: 'Get the transaction as ordered plain-language steps: calls, native and token transfers, and events. Built from indexed data only; at most 250 steps.',
+        description: 'Get the transaction as ordered plain-language steps: calls, native and token transfers, and events. Built from the indexer\'s stored data, with no trace call; at most 250 steps.',
         params: [
           { name: 'hash', type: 'string', required: true, description: 'Transaction hash, 0x-prefixed (path parameter).' },
         ],

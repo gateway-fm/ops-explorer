@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"explorer/internal/api"
+	"explorer/internal/txflow"
 	"explorer/internal/types"
 
 	"google.golang.org/grpc/codes"
@@ -547,5 +548,51 @@ func TestFormatUnitsBoundsDecimals(t *testing.T) {
 	}
 	if got := formatUnits("5", mdMaxDecimals); !strings.HasPrefix(got, "0.") {
 		t.Errorf("77 decimals: got %q", got)
+	}
+}
+
+// prunedTxProvider answers the transaction as the indexer does from the node for a
+// pruned block: the transaction is there, its lists read empty.
+type prunedTxProvider struct{ *mdProvider }
+
+func (p prunedTxProvider) GetTransactionWithCategories(ctx context.Context, h string) (*types.Transaction, error) {
+	tx, err := p.mdProvider.GetTransactionWithCategories(ctx, h)
+	if tx != nil {
+		tx.ServedFromNode = true
+	}
+	return tx, err
+}
+func (prunedTxProvider) GetTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
+	return nil, nil
+}
+func (prunedTxProvider) GetInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
+	return nil, nil
+}
+func (prunedTxProvider) GetLogsByTransaction(context.Context, string) ([]types.Log, error) {
+	return nil, nil
+}
+
+// A pruned transaction's page says its lists are not available instead of "None.",
+// and its flow says steps may be missing.
+func TestLLMMD_PrunedTransaction(t *testing.T) {
+	w := mdGet(mdServer(prunedTxProvider{&mdProvider{}}, 100000), "/tx/"+mdTxHash+"/llm.md")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d", w.Code)
+	}
+	assertPrunedTxPage(t, w.Body.String())
+}
+
+func assertPrunedTxPage(t *testing.T, body string) {
+	t.Helper()
+	if !strings.Contains(body, mdText(txflow.PrunedNote)) {
+		t.Errorf("flow lacks the pruned note:\n%s", body)
+	}
+	if n := strings.Count(body, mdPrunedList); n != 3 {
+		t.Errorf("%d lists marked not available, want 3:\n%s", n, body)
+	}
+	for _, bad := range []string{"## Token transfers (0)", "## Internal transactions (0)", "## Logs (0)"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("body claims %q", bad)
+		}
 	}
 }
