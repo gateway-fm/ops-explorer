@@ -11,8 +11,9 @@ vi.mock('../lib/runtimeConfig', () => ({
 }));
 
 // Stub the surrounding nav machinery so we can render NavDropdown in isolation.
+const mockLoginEnabled = vi.fn(() => false);
 vi.mock('../lib/auth', () => ({
-  useAuth: () => ({ isAuthenticated: false, auth: {}, logout: vi.fn() }),
+  useAuth: () => ({ isAuthenticated: false, loginEnabled: mockLoginEnabled(), auth: {}, logout: vi.fn() }),
 }));
 vi.mock('../lib/login', () => ({ redirectToLogin: vi.fn() }));
 vi.mock('../hooks/usePrivacyEnabled', () => ({ usePrivacyEnabled: () => false }));
@@ -64,5 +65,19 @@ describe('NavDropdown (privacy gate)', () => {
     expect(screen.queryByRole('link', { name: 'Charts' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Blockchain/i }));
     expect(screen.queryByRole('link', { name: /Gas Tracker/i })).not.toBeInTheDocument();
+  });
+
+  it('shows Sign In when SSO is enabled even if /stats has not reported privacy', async () => {
+    setPrivacy(true);
+    mockLoginEnabled.mockReturnValue(true);
+    await renderNav();
+    expect(screen.getByTestId('sign-in-button')).toBeInTheDocument();
+  });
+
+  it('hides Sign In when neither SSO nor privacy is enabled', async () => {
+    setPrivacy(false);
+    mockLoginEnabled.mockReturnValue(false);
+    await renderNav();
+    expect(screen.queryByTestId('sign-in-button')).not.toBeInTheDocument();
   });
 });

@@ -142,6 +142,7 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	status := auth.AuthStatus{
+		Enabled:       true,
 		Authenticated: false,
 	}
 
