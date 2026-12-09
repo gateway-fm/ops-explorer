@@ -232,6 +232,30 @@ type ChainStats struct {
 	Unavailable       []string `json:"unavailable,omitempty"`
 }
 
+// ChainStatFields lists every ChainStats value a response can mark unavailable.
+func ChainStatFields() []string {
+	return []string{"totalBlocks", "totalTransactions", "totalAddresses", "totalTokens", "avgBlockTime"}
+}
+
+// ZeroUnavailable sets each value listed in Unavailable to a zero placeholder,
+// so a value the source could not provide never reads as a real count.
+func (s *ChainStats) ZeroUnavailable() {
+	for _, field := range s.Unavailable {
+		switch field {
+		case "totalBlocks":
+			s.TotalBlocks = 0
+		case "totalTransactions":
+			s.TotalTransactions = 0
+		case "totalAddresses":
+			s.TotalAddresses = 0
+		case "totalTokens":
+			s.TotalTokens = 0
+		case "avgBlockTime":
+			s.AvgBlockTime = 0
+		}
+	}
+}
+
 // RowAddressInfo is what a list page knows about an address in its rows.
 // Unknown means the lookup was tried and failed: IsContract and Name say
 // nothing then, and clients must not look the address up again themselves.

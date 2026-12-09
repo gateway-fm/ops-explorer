@@ -202,13 +202,27 @@ func mapChainStats(c *indexerv1.ChainStats) *types.ChainStats {
 	if c == nil {
 		return nil
 	}
-	return &types.ChainStats{
+	stats := &types.ChainStats{
 		TotalBlocks:       int64(c.GetTotalBlocks()),
 		TotalTransactions: int64(c.GetTotalTransactions()),
 		TotalAddresses:    int64(c.GetTotalAddresses()),
+		TotalTokens:       int64(c.GetTotalTokens()),
 		AvgBlockTime:      float64(c.GetAvgBlockTimeSeconds()),
 		PrivacyEnabled:    false, // block-explorer standalone has no privacy
 	}
+	switch {
+	case c.GetStatsIncomplete():
+		// The indexer's stats backfill is still counting blocks below its
+		// START_BLOCK: every total is partial until it completes. The average
+		// block time covers recent blocks only and is not affected.
+		stats.Unavailable = []string{"totalBlocks", "totalTransactions", "totalAddresses", "totalTokens"}
+	case c.GetTotalTokens() == 0:
+		// Indexers before total_tokens (field 13) do not send it, and a missing
+		// field decodes as 0: report it unavailable rather than a possibly wrong 0.
+		stats.Unavailable = []string{"totalTokens"}
+	}
+	stats.ZeroUnavailable()
+	return stats
 }
 
 func mapSyncStatus(s *indexerv1.SyncStatus) *types.SyncStatus {

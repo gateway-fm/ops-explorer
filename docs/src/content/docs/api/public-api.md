@@ -141,6 +141,11 @@ offset pagination (`page`, `pageSize`).
 | GET | `/api/v1/chain-info` | Chain info (chain ID, client version, peers) |
 | GET | `/api/v1/sync` | Indexer sync status |
 
+`/api/v1/stats` lists any value it cannot provide in `unavailable` (`totalBlocks`, `totalTransactions`,
+`totalAddresses`, `totalTokens`, `avgBlockTime`); a listed value is a `0` placeholder, not a count. Totals are
+unavailable while the indexer's stats backfill is still counting history, and every value is unavailable when the
+data source cannot be reached. `totalTokens` needs ops-indexer v0.5.0 or later.
+
 ### Meta
 
 | Method | Path | Description |
