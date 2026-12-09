@@ -491,7 +491,13 @@ async function fetchAPI<T>(endpoint: string, options?: RequestInit, impersonatio
 export const api = {
   getStats: (impersonationToken?: string | null, signal?: AbortSignal) =>
     fetchAPI<ChainStats>('/stats', { signal }, impersonationToken),
+  // The backend builds SSO login and privacy mode from the same
+  // PRIVACY_PROXY_URL, so the anonymous /auth/status `enabled` flag is the
+  // privacy flag without the cost of a /stats computation. Older backends
+  // omit `enabled`; only then fall back to /stats.
   getPrivacyEnabled: async () => {
+    const status = await fetchAPI<{ enabled?: boolean }>('/auth/status', { credentials: 'omit' }, null);
+    if (typeof status.enabled === 'boolean') return status.enabled;
     const stats = await fetchAPI<ChainStats>('/stats', { credentials: 'omit' }, null);
     return stats.privacyEnabled ?? false;
   },

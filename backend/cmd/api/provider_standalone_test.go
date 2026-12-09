@@ -112,3 +112,21 @@ func TestWrapWithCacheEnabled(t *testing.T) {
 		t.Fatalf("wrapWithCache(cache=true) = %T, want *cache.CachingProvider", got)
 	}
 }
+
+// The frontend reads privacy mode from the anonymous /auth/status `enabled`
+// flag (SSO login available) instead of computing /stats. That holds only
+// while SSO login exists exactly when the explorer runs in privacy mode;
+// this pins it for both modes.
+func TestChooseProvider_SSOEnabledExactlyInPrivacyMode(t *testing.T) {
+	privacyClient, ssoClient, _ := chooseProvider(&config.Config{PrivacyProxyURL: "http://proxy:8081"}, nil, nil)
+	if !privacyClient.IsEnabled() || !ssoClient.IsEnabled() {
+		t.Fatalf("privacy mode: privacy enabled=%v, SSO enabled=%v; want both true",
+			privacyClient.IsEnabled(), ssoClient.IsEnabled())
+	}
+
+	privacyClient, ssoClient, _ = chooseProvider(&config.Config{IndexerURL: "localhost:1"}, nil, nil)
+	if privacyClient.IsEnabled() || ssoClient.IsEnabled() {
+		t.Fatalf("standalone mode: privacy enabled=%v, SSO enabled=%v; want both false",
+			privacyClient.IsEnabled(), ssoClient.IsEnabled())
+	}
+}

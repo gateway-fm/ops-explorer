@@ -93,3 +93,39 @@ describe('api.getContract', () => {
     await expect(api.getContract('0xc')).rejects.toThrow('500');
   });
 });
+
+// getPrivacyEnabled reads the deployment flag from the anonymous /auth/status
+// (SSO login exists exactly when the explorer runs in privacy mode: both come
+// from PRIVACY_PROXY_URL). It must not trigger a full /stats computation, and
+// falls back to /stats only for an older backend that does not send `enabled`.
+describe('api.getPrivacyEnabled', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function jsonResponse(body: unknown) {
+    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) } as Response;
+  }
+
+  it.each([true, false])('uses /auth/status enabled=%s without calling /stats', async (enabled) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ enabled, authenticated: false }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.getPrivacyEnabled()).resolves.toBe(enabled);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/auth/status');
+    expect(init.credentials).toBe('omit');
+  });
+
+  it('falls back to /stats when an older backend omits enabled', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ authenticated: false }))
+      .mockResolvedValueOnce(jsonResponse({ privacyEnabled: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.getPrivacyEnabled()).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/stats');
+    expect(fetchMock.mock.calls[1][1].credentials).toBe('omit');
+  });
+});
