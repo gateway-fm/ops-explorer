@@ -156,7 +156,7 @@ function SettingsDropdown() {
 
 function AuthButton() {
   const privacyEnabled = usePrivacyEnabled();
-  const { isAuthenticated, auth, logout } = useAuth();
+  const { isAuthenticated, loginEnabled, auth, logout } = useAuth();
   const [showMenu, setShowMenu] = useState(false);
   const [copied, setCopied] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -179,7 +179,8 @@ function AuthButton() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  if (!privacyEnabled) return null;
+  // loginEnabled keeps Sign In reachable when /stats is slow or failing.
+  if (!privacyEnabled && !loginEnabled) return null;
 
   if (isAuthenticated) {
     return (

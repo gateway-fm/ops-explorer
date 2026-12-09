@@ -643,6 +643,22 @@ func TestHandleAuthLogout_RevokesServerSide(t *testing.T) {
 	}
 }
 
+func TestHandleAuthStatus_ReportsLoginEnabled(t *testing.T) {
+	s := &Server{}
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/status", nil)
+	w := httptest.NewRecorder()
+
+	s.handleAuthStatus(w, req)
+
+	var body map[string]any
+	if err := json.NewDecoder(w.Result().Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body["enabled"] != true || body["authenticated"] != false {
+		t.Fatalf("status = %v, want enabled=true authenticated=false", body)
+	}
+}
+
 func TestHandleAuthStatus_ExpiredToken_ClearsBothCookies(t *testing.T) {
 	jwt := makeTestJWT("did:example:user", time.Now().Add(-1*time.Minute))
 

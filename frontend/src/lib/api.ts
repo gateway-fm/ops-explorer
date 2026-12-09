@@ -751,7 +751,7 @@ export const api = {
   // Auth endpoints
   auth: {
     status: () =>
-      fetchAPI<{ authenticated: boolean; did?: string; expires_at?: number }>('/auth/status'),
+      fetchAPI<{ enabled?: boolean; authenticated: boolean; did?: string; expires_at?: number }>('/auth/status'),
 
     logout: async () => {
       const res = await fetch(`${API_BASE}/auth/logout`, {

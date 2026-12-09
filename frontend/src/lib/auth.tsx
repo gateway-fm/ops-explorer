@@ -11,6 +11,8 @@ interface AuthState {
 interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
+  // SSO login is available (reported by /auth/status, independent of /stats).
+  loginEnabled: boolean;
   auth: AuthState;
   logout: () => Promise<void>;
   checkStatus: () => Promise<void>;
@@ -20,6 +22,7 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
+  const [loginEnabled, setLoginEnabled] = useState(false);
   const [auth, setAuth] = useState<AuthState>({
     authenticated: false,
     did: null,
@@ -31,6 +34,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const checkStatus = useCallback(async () => {
     try {
       const status = await api.auth.status();
+      setLoginEnabled(status.enabled === true);
       setAuth({
         authenticated: status.authenticated,
         did: status.did || null,
@@ -65,6 +69,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       value={{
         isAuthenticated: auth.authenticated,
         isLoading,
+        loginEnabled,
         auth,
         logout,
         checkStatus,
