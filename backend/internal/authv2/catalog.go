@@ -11,7 +11,7 @@ import (
 // The structural fingerprint is generated from the exact offline migration,
 // independently of role capabilities. OIDs, owners and moving statistics are
 // excluded; the runtime role must separately have exactly the intended powers.
-const expectedCatalogSHA = "f19698d448edb4bdfc34a339bb2ddd9b0b843599a181235d53f34c1630d20d50"
+const expectedCatalogSHA = "b89f4073c966ee254f3efa7f23e086b84d7c17779c71852c1e639597453b2a28"
 const catalogSQL = `WITH owned AS (
  SELECT c.* FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='explorer_sso_v2'), tables AS (SELECT * FROM owned WHERE relkind IN ('r','p'))
 SELECT pg_catalog.jsonb_build_object(

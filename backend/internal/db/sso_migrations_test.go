@@ -29,11 +29,13 @@ func TestSSOOwnerMigrationSeparateFromLegacyStartup(t *testing.T) {
 		t.Fatal(e)
 	}
 	files, e = fs.Glob(owner, "*.sql")
-	if e != nil || len(files) != 1 {
-		t.Fatal("offline SSO migration set")
+	if e != nil || len(files) != 2 {
+		t.Fatal("offline SSO migration set", e)
 	}
-	raw, e := fs.ReadFile(owner, files[0])
-	if e != nil || !strings.Contains(string(raw), "CREATE SCHEMA explorer_sso_v2") || strings.Contains(string(raw), "CREATE ROLE") {
-		t.Fatal("SSO migration must use externally provisioned fixed role")
+	for i, file := range files {
+		raw, e := fs.ReadFile(owner, file)
+		if e != nil || strings.Contains(string(raw), "CREATE ROLE") || i == 0 && !strings.Contains(string(raw), "CREATE SCHEMA explorer_sso_v2") {
+			t.Fatal("SSO migration must use the externally provisioned fixed role", file, e)
+		}
 	}
 }

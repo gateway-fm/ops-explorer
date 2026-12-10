@@ -13,7 +13,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/golang-jwt/jwt/v5"
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 )
 
 type SecretBinding struct {
@@ -65,11 +65,6 @@ func newCodec(s *Source, bindings []SecretBinding) (*codec, error) {
 	}
 	for _, c := range client {
 		if c < 0x21 || c > 0x7e {
-			return nil, ErrInvalid
-		}
-	}
-	for _, pub := range s.keys {
-		if bytes.Equal(state, pub) || bytes.Equal(token, pub) || bytes.Equal(client, pub) {
 			return nil, ErrInvalid
 		}
 	}
@@ -269,7 +264,7 @@ func (s *Source) verify(raw string, now int64) (*claims, error) {
 		Algorithm string `json:"alg"`
 		Kid       string `json:"kid"`
 	}
-	if decode(decoded[0], 2048, &h, "typ", "alg", "kid") != nil || h.Type != "ops-access+jwt" || h.Algorithm != "EdDSA" || s.keys[h.Kid] == nil || len(decoded[2]) != 64 {
+	if decode(decoded[0], 2048, &h, "typ", "alg", "kid") != nil || h.Type != "ops-access+jwt" || h.Algorithm != accessAlgorithm || s.keys[h.Kid] == nil || len(decoded[2]) != mldsa65.SignatureSize {
 		return nil, ErrUnauthenticated
 	}
 	var v claims
@@ -294,7 +289,7 @@ func (s *Source) verify(raw string, now int64) (*claims, error) {
 	if v.Tenant != nil && !uuid(*v.Tenant) {
 		return nil, ErrUnauthenticated
 	}
-	if jwt.SigningMethodEdDSA.Verify(parts[0]+"."+parts[1], decoded[2], s.keys[h.Kid]) != nil {
+	if !mldsa65.Verify(s.keys[h.Kid], []byte(parts[0]+"."+parts[1]), nil, decoded[2]) {
 		return nil, ErrUnauthenticated
 	}
 	return &v, nil

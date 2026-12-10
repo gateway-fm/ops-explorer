@@ -2,20 +2,21 @@ package authv2_test
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"explorer/internal/authv2"
-	"explorer/internal/authv2admin"
 	"net/url"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/jackc/pgx/v5"
+
+	"explorer/internal/authv2"
+	"explorer/internal/authv2admin"
 )
 
 // This explicit offline setup only accepts a new, empty local CI database.
@@ -48,11 +49,11 @@ func TestPrepareOwnedV2Database(t *testing.T) {
 	if _, err = conn.Exec(ctx, `CREATE ROLE explorer_sso_app LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD 'owned-app-fixture'`); err != nil {
 		t.Fatal("requires an isolated fixture cluster with no preexisting app role", err)
 	}
-	public, _, err := ed25519.GenerateKey(rand.Reader)
+	public, _, err := mldsa65.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := authv2.SourceSpec{APIVersion: "ops.explorer-sso/v2", Kind: "ExplorerSSO", AppOrigin: "https://app.test", OPSOrigin: "https://ops.test", CallbackURI: "https://app.test/api/auth/callback", ClientID: "explorer", ClientSecret: authv2.SecretRef{FromEnv: "TEST_CLIENT"}, Issuer: "ops", Audience: "core", Keys: []authv2.PublicKey{{ID: "access", X: base64.RawURLEncoding.EncodeToString(public)}}, Profiles: []authv2.Profile{{ID: "azure", Digest: "sha256:" + strings.Repeat("a", 64)}}, StateKey: authv2.KeyRef{ID: "state", FromEnv: "TEST_STATE"}, TokenKey: authv2.KeyRef{ID: "token", FromEnv: "TEST_TOKEN"}, RecoveryEpoch: "11111111-1111-4111-8111-111111111111", Limits: authv2.DefaultLimits(), Network: authv2.Network{ChainID: "100", GenesisHash: "0x" + strings.Repeat("1", 64)}, Retention: authv2.Retention{BatchSize: 100, IntervalMillis: 1000}}
+	spec := authv2.SourceSpec{APIVersion: "ops.explorer-sso/v3", Kind: "ExplorerSSO", AppOrigin: "https://app.test", OPSOrigin: "https://ops.test", CallbackURI: "https://app.test/api/auth/callback", ClientID: "explorer", ClientSecret: authv2.SecretRef{FromEnv: "TEST_CLIENT"}, Issuer: "ops", Audience: "core", Keys: []authv2.PublicKey{{Kid: "access", Alg: "ML-DSA-65", Kty: "AKP", Pub: base64.RawURLEncoding.EncodeToString(public.Bytes())}}, Profiles: []authv2.Profile{{ID: "azure", Digest: "sha256:" + strings.Repeat("a", 64)}}, StateKey: authv2.KeyRef{ID: "state", FromEnv: "TEST_STATE"}, TokenKey: authv2.KeyRef{ID: "token", FromEnv: "TEST_TOKEN"}, RecoveryEpoch: "11111111-1111-4111-8111-111111111111", Limits: authv2.DefaultLimits(), Network: authv2.Network{ChainID: "100", GenesisHash: "0x" + strings.Repeat("1", 64)}, Retention: authv2.Retention{BatchSize: 100, IntervalMillis: 1000}}
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		t.Fatal(err)

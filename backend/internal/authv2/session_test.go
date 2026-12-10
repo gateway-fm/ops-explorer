@@ -3,7 +3,6 @@ package authv2
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -17,18 +16,21 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/golang-jwt/jwt/v5"
 	uuidlib "github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"explorer/internal/authv2test"
 )
 
-func testSource(t *testing.T, app, ops string) (*Source, ed25519.PrivateKey, []SecretBinding) {
+func testSource(t *testing.T, app, ops string) (*Source, *mldsa65.PrivateKey, []SecretBinding) {
 	t.Helper()
-	pub, key, e := ed25519.GenerateKey(rand.Reader)
+	pub, key, e := mldsa65.GenerateKey(rand.Reader)
 	if e != nil {
 		t.Fatal(e)
 	}
-	v := SourceSpec{APIVersion: "ops.explorer-sso/v2", Kind: "ExplorerSSO", AppOrigin: app, OPSOrigin: ops, CallbackURI: app + "/api/auth/callback", ClientID: "explorer", ClientSecret: SecretRef{"TEST_CLIENT"}, Issuer: "ops", Audience: "core", Keys: []PublicKey{{"access", base64.RawURLEncoding.EncodeToString(pub)}}, Profiles: []Profile{{"azure", "sha256:" + strings.Repeat("a", 64)}}, StateKey: KeyRef{"state", "TEST_STATE"}, TokenKey: KeyRef{"token", "TEST_TOKEN"}, RecoveryEpoch: uuidlib.NewString(), Limits: DefaultLimits(), Network: Network{"100", "0x" + strings.Repeat("1", 64)}, Retention: Retention{false, 100, 1000}}
+	v := SourceSpec{APIVersion: "ops.explorer-sso/v3", Kind: "ExplorerSSO", AppOrigin: app, OPSOrigin: ops, CallbackURI: app + "/api/auth/callback", ClientID: "explorer", ClientSecret: SecretRef{"TEST_CLIENT"}, Issuer: "ops", Audience: "core", Keys: []PublicKey{{Kid: "access", Alg: accessAlgorithm, Kty: accessKeyType, Pub: base64.RawURLEncoding.EncodeToString(pub.Bytes())}}, Profiles: []Profile{{"azure", "sha256:" + strings.Repeat("a", 64)}}, StateKey: KeyRef{"state", "TEST_STATE"}, TokenKey: KeyRef{"token", "TEST_TOKEN"}, RecoveryEpoch: uuidlib.NewString(), Limits: DefaultLimits(), Network: Network{"100", "0x" + strings.Repeat("1", 64)}, Retention: Retention{false, 100, 1000}}
 	raw, _ := json.Marshal(v)
 	s, e := ParseSource(raw, sha256.Sum256(raw))
 	if e != nil {
@@ -39,20 +41,18 @@ func testSource(t *testing.T, app, ops string) (*Source, ed25519.PrivateKey, []S
 func testClaims(s *Source, now int64) claims {
 	return claims{Issuer: s.spec.Issuer, Audience: s.spec.Audience, Subject: "ops:p1:" + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)), ID: uuidlib.NewString(), Issued: now, NotBefore: now, Expires: now + 300, Kind: "human", Profile: "azure", ProfileDigest: s.spec.Profiles[0].Digest, Authority: "https://identity.test", SourceSubject: "external-subject", Verified: now, AsOf: now, Facts: []fact{{"group", "finance"}}}
 }
-func sign(t *testing.T, key ed25519.PrivateKey, c claims) string {
+func sign(t *testing.T, key *mldsa65.PrivateKey, c claims) string {
 	t.Helper()
 	raw, _ := json.Marshal(c)
 	var m jwt.MapClaims
 	_ = json.Unmarshal(raw, &m)
-	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, m)
-	token.Header = map[string]any{"typ": "ops-access+jwt", "alg": "EdDSA", "kid": "access"}
-	out, e := token.SignedString(key)
+	out, e := authv2test.Token(m, "access", key)
 	if e != nil {
 		t.Fatal(e)
 	}
 	return out
 }
-func fixture(t *testing.T) (*Service, *pgx.Conn, *atomic.Int64, ed25519.PrivateKey) {
+func fixture(t *testing.T) (*Service, *pgx.Conn, *atomic.Int64, *mldsa65.PrivateKey) {
 	t.Helper()
 	dsn := os.Getenv("E2B_TEST_OWNER_DSN")
 	if dsn == "" {
@@ -88,7 +88,7 @@ func fixture(t *testing.T) (*Service, *pgx.Conn, *atomic.Int64, ed25519.PrivateK
 	t.Cleanup(service.Close)
 	return service, owner, &clock, key
 }
-func install(t *testing.T, s *Service, key ed25519.PrivateKey, now int64) (string, string, *requestSession) {
+func install(t *testing.T, s *Service, key *mldsa65.PrivateKey, now int64) (string, string, *requestSession) {
 	t.Helper()
 	browser, _ := randomToken()
 	state, _ := randomToken()
@@ -161,6 +161,26 @@ func TestOriginalJWTBoundsAndAAD(t *testing.T) {
 		})
 	}
 }
+func TestRejectsLegacyAlgorithmAndUntrustedSigningKey(t *testing.T) {
+	s, key, _ := testSource(t, "https://app.test", "https://ops.test")
+	now := int64(1700000000)
+	claims := testClaims(s, now)
+	valid := sign(t, key, claims)
+	header, payload, _ := strings.Cut(valid, ".")
+	legacy := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"EdDSA","typ":"ops-access+jwt","kid":"access"}`))
+	for name, token := range map[string]string{
+		"legacy algorithm":    legacy + "." + payload,
+		"untrusted key":       sign(t, authv2test.Key(1), claims),
+		"truncated signature": header + "." + payload[:len(payload)-1],
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := s.verify(token, now); err == nil {
+				t.Fatal("invalid original token accepted")
+			}
+		})
+	}
+}
+
 func TestPendingPreservesActiveAndCaptureCAS(t *testing.T) {
 	s, _, clock, key := fixture(t)
 	browser, auth, original := install(t, s, key, clock.Load())

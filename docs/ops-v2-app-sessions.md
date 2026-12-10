@@ -59,7 +59,7 @@ mixed cases show this limitation and retain their other supported resources.
 
 ## Approved source and deployment
 
-The source JSON has `apiVersion: "ops.explorer-sso/v2"`, `kind: "ExplorerSSO"`
+The source JSON has `apiVersion: "ops.explorer-sso/v3"`, `kind: "ExplorerSSO"`
 and the following fields. Unknown fields, duplicate JSON keys and noncanonical
 origins are rejected.
 
@@ -67,9 +67,9 @@ origins are rejected.
 | --- | --- |
 | `appOrigin`, `opsOrigin`, `callbackURI` | Canonical HTTPS origins and registered callback exactly `appOrigin + "/api/auth/callback"`. Preserve the configured Host through the reverse proxy. Forwarded-host headers and arbitrary callback prefixes are not supported. |
 | `clientId`, `clientSecret.fromEnv` | Registered confidential OPS client and its dedicated 32–256 byte printable secret reference. |
-| `issuer`, `audience`, `keys: [{id,x}]` | Exact original-token issuer/audience and 1–8 approved Ed25519 public keys; `x` is canonical base64url of the 32 public bytes. There is no network key discovery. |
+| `issuer`, `audience`, `keys: [{kid,alg,kty,pub}]` | Exact original-token issuer and audience and 1–8 approved ML-DSA-65 public keys. Use the same keys as the OPS identity catalog, with `alg: "ML-DSA-65"`, `kty: "AKP"` and the 1,952 public bytes in canonical unpadded base64url. Keys are pinned locally. |
 | `profiles: [{id,digest}]` | 1–64 exact approved source-profile IDs and their `sha256:` identity-profile digests. |
-| `stateKey`, `tokenKey` | Distinct `{id,fromEnv}` references to distinct nonzero 32-byte AES keys, supplied as canonical unpadded base64url environment values. Neither key may reuse the client secret or any supplied access public key. Never share these keys with another security role. |
+| `stateKey`, `tokenKey` | Distinct `{id,fromEnv}` references to distinct nonzero 32-byte AES keys, supplied as canonical unpadded base64url environment values. Both AES keys must differ from the client secret. Keep them dedicated to their own roles. |
 | `recoveryEpoch` | Nonzero canonical UUID chosen for the drained deployment. |
 | `limits` | Lower-only charged limits: at most 200,000 contexts, 1 GiB ciphertext and 512 MiB metadata charged at 2,048 bytes/context. These are logical charges, not physical PostgreSQL/WAL size estimates. |
 | `network` | Positive decimal-string uint256 `chainId` and nonzero canonical `genesisHash`. These are approved static setup, not an observation of live node health. |
@@ -93,7 +93,11 @@ The offline owner command is `go run ./cmd/sso-v2-admin -source FILE -sha256 SHA
 -action migrate`, with the owner DSN supplied only to that process through
 `EXPLORER_SSO_OWNER_DSN`. Run `-action initialize` once on an empty deployment.
 The SSO migration set is separate from the legacy verification migration set.
-No new role or SSO table is required by ordinary V1 startup.
+The ML-DSA-65 upgrade requires migration 002, which widens encrypted token
+storage to hold a 20 KiB bearer and its encryption overhead. On an existing V2
+deployment, drain Explorer and migrate before running source recovery with the
+new key configuration. Launch the updated OPS and Explorer together. Users
+sign in again after the upgrade. Browser cookies still carry opaque handles.
 
 For a source change or recovery, drain all app instances first. Run
 `-action drained-recover -traffic-drained` using the new approved source, then
