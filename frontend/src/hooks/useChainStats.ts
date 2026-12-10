@@ -3,11 +3,12 @@ import { api } from '../lib/api';
 import type { ChainStatField, ChainStats } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useImpersonation } from './useImpersonation';
+import { viewAsTokenFromParams } from '../lib/viewAs';
 
 export function useChainStats(enabled = true, refetchInterval?: number) {
   const { auth, isLoading } = useAuth();
   const { session } = useImpersonation();
-  const urlToken = new URLSearchParams(window.location.search).get('as');
+  const urlToken = viewAsTokenFromParams(new URLSearchParams(window.location.search));
   const pendingViewAs = urlToken !== null && urlToken !== session?.token;
 
   return useQuery({

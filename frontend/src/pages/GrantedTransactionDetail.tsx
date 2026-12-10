@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { disclosureQueryOptions } from '../lib/disclosureQuery';
 import { useAuth } from '../lib/auth';
 import { useImpersonation } from '../hooks/useImpersonation';
+import { viewAsTokenFromParams } from '../lib/viewAs';
 import { PageHeader } from '../components/PageHeader';
 import { StateMessage } from '../components/StateMessage';
 import { formatTimestamp, formatWei, getNetworkCurrency } from '../lib/utils';
@@ -14,7 +15,7 @@ export function GrantedTransactionDetail() {
   const { isAuthenticated, isLoading: authLoading, auth } = useAuth();
   const { isActive } = useImpersonation();
   const [searchParams] = useSearchParams();
-  const viewingAs = isActive || searchParams.has('as');
+  const viewingAs = isActive || viewAsTokenFromParams(searchParams) !== null;
   const grantPath = `/grant/${encodeURIComponent(grantId ?? '')}/${encodeURIComponent(addressId ?? '')}`;
   const enabled = !authLoading && isAuthenticated && !viewingAs && !!grantId && !!addressId && !!hash;
   const { data, fetchStatus, isPending, error } = useQuery({

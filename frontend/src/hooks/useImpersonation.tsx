@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { VIEW_AS_PARAM, viewAsTokenFromParams } from '../lib/viewAs';
 
 /**
  * RD-928 "View as user" — admin-driven impersonation for tier-2 admins.
@@ -54,7 +55,7 @@ export interface ImpersonationContextValue {
 
 const ImpersonationContext = createContext<ImpersonationContextValue | undefined>(undefined);
 
-const URL_PARAM = 'as';
+const URL_PARAM = VIEW_AS_PARAM;
 const START_ENDPOINT = '/api/impersonation/start';
 const STOP_ENDPOINT = (token: string) => `/api/impersonation/${encodeURIComponent(token)}`;
 
@@ -67,8 +68,7 @@ interface StartResponse {
 
 function readTokenFromURL(): string | null {
   if (typeof window === 'undefined') return null;
-  const params = new URLSearchParams(window.location.search);
-  return params.get(URL_PARAM);
+  return viewAsTokenFromParams(new URLSearchParams(window.location.search));
 }
 
 function writeTokenToURL(token: string | null) {

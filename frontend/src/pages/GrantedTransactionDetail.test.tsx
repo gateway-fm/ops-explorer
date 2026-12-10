@@ -148,4 +148,20 @@ describe('GrantedTransactionDetail', () => {
     expect(screen.getByText('Disclosed')).toBeInTheDocument();
     expect(screen.getByText('21,000')).toBeInTheDocument();
   });
+
+  it('treats an empty ?as= as no View-as and loads the detail', async () => {
+    const getDetail = vi.fn(() => HttpResponse.json({ tx_hash: '0x123', block_number: 20, tx_index: 2, block_timestamp: 1700000000, from: '0xabc', to: '0xdef', value: '0', gas_used: 21000, gas_price: 2, tx_type: 0, input_data: '0x', status: 1 }));
+    server.use(http.get(`${API}/privacy/grant/g/a/transactions/0x123`, getDetail));
+    renderWithProviders(<GrantedTransactionDetail />, { path: '/grant/:grantId/:addressId/tx/:hash', initialEntries: ['/grant/g/a/tx/0x123?as='] });
+    await screen.findByText('0x123');
+    expect(getDetail).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not load the detail while a View-as URL is being restored', async () => {
+    const getDetail = vi.fn(() => HttpResponse.json({ tx_hash: '0x123' }));
+    server.use(http.get(`${API}/privacy/grant/g/a/transactions/0x123`, getDetail));
+    renderWithProviders(<GrantedTransactionDetail />, { path: '/grant/:grantId/:addressId/tx/:hash', initialEntries: ['/grant/g/a/tx/0x123?as=restoring'] });
+    await screen.findByText('Transaction details not available');
+    expect(getDetail).not.toHaveBeenCalled();
+  });
 });
