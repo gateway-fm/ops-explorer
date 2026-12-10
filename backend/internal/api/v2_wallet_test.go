@@ -4,13 +4,10 @@ package api
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"explorer/internal/authv2"
-	"explorer/internal/authv2admin"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,8 +19,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+
+	"explorer/internal/authv2"
+	"explorer/internal/authv2admin"
+	"explorer/internal/authv2test"
 )
 
 type walletAppFixture struct {
@@ -48,14 +50,13 @@ func newWalletAppFixture(t *testing.T) *walletAppFixture {
 		t.Skip("E2B_TEST_OWNER_DSN must name an owned local PostgreSQL fixture")
 	}
 	f := &walletAppFixture{}
-	public, key, e := ed25519.GenerateKey(rand.Reader)
+	public, key, e := mldsa65.GenerateKey(rand.Reader)
 	if e != nil {
 		t.Fatal(e)
 	}
 	now := time.Now().Unix()
-	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.MapClaims{"iss": "ops", "aud": "core", "sub": "ops:p1:" + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)), "jti": uuid.NewString(), "iat": now, "nbf": now, "exp": now + 300, "principal_kind": "human", "source_profile": "azure", "source_profile_digest": "sha256:" + strings.Repeat("a", 64), "identity_authority": "https://identity.test", "source_subject": "external", "source_verified_at": now, "claims_as_of": now, "facts": []map[string]string{{"kind": "group", "value": "finance"}}})
-	token.Header = map[string]any{"alg": "EdDSA", "typ": "ops-access+jwt", "kid": "access"}
-	f.token, e = token.SignedString(key)
+	claims := jwt.MapClaims{"iss": "ops", "aud": "core", "sub": "ops:p1:" + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)), "jti": uuid.NewString(), "iat": now, "nbf": now, "exp": now + 300, "principal_kind": "human", "source_profile": "azure", "source_profile_digest": "sha256:" + strings.Repeat("a", 64), "identity_authority": "https://identity.test", "source_subject": "external", "source_verified_at": now, "claims_as_of": now, "facts": []map[string]string{{"kind": "group", "value": "finance"}}}
+	f.token, e = authv2test.Token(claims, "access", key)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -79,7 +80,7 @@ func newWalletAppFixture(t *testing.T) *walletAppFixture {
 	original := http.DefaultTransport
 	http.DefaultTransport = ops.Client().Transport
 	t.Cleanup(func() { http.DefaultTransport = original })
-	spec := authv2.SourceSpec{APIVersion: "ops.explorer-sso/v2", Kind: "ExplorerSSO", AppOrigin: "https://app.test", OPSOrigin: ops.URL, CallbackURI: "https://app.test/api/auth/callback", ClientID: "explorer", ClientSecret: authv2.SecretRef{FromEnv: "TEST_CLIENT"}, Issuer: "ops", Audience: "core", Keys: []authv2.PublicKey{{ID: "access", X: base64.RawURLEncoding.EncodeToString(public)}}, Profiles: []authv2.Profile{{ID: "azure", Digest: "sha256:" + strings.Repeat("a", 64)}}, StateKey: authv2.KeyRef{ID: "state", FromEnv: "TEST_STATE"}, TokenKey: authv2.KeyRef{ID: "token", FromEnv: "TEST_TOKEN"}, RecoveryEpoch: uuid.NewString(), Limits: authv2.DefaultLimits(), Network: authv2.Network{ChainID: "100", GenesisHash: "0x" + strings.Repeat("1", 64)}, Retention: authv2.Retention{Enabled: false, BatchSize: 100, IntervalMillis: 1000}}
+	spec := authv2.SourceSpec{APIVersion: "ops.explorer-sso/v3", Kind: "ExplorerSSO", AppOrigin: "https://app.test", OPSOrigin: ops.URL, CallbackURI: "https://app.test/api/auth/callback", ClientID: "explorer", ClientSecret: authv2.SecretRef{FromEnv: "TEST_CLIENT"}, Issuer: "ops", Audience: "core", Keys: []authv2.PublicKey{{Kid: "access", Alg: "ML-DSA-65", Kty: "AKP", Pub: base64.RawURLEncoding.EncodeToString(public.Bytes())}}, Profiles: []authv2.Profile{{ID: "azure", Digest: "sha256:" + strings.Repeat("a", 64)}}, StateKey: authv2.KeyRef{ID: "state", FromEnv: "TEST_STATE"}, TokenKey: authv2.KeyRef{ID: "token", FromEnv: "TEST_TOKEN"}, RecoveryEpoch: uuid.NewString(), Limits: authv2.DefaultLimits(), Network: authv2.Network{ChainID: "100", GenesisHash: "0x" + strings.Repeat("1", 64)}, Retention: authv2.Retention{Enabled: false, BatchSize: 100, IntervalMillis: 1000}}
 	raw, _ := json.Marshal(spec)
 	source, e := authv2.ParseSource(raw, sha256.Sum256(raw))
 	if e != nil {

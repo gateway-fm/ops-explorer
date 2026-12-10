@@ -44,7 +44,7 @@ func TestKeyMaterialAndEnvironmentReferencesSeparated(t *testing.T) {
 				b[1].Value = b[0].Value
 			case "public-reuse":
 				for _, pub := range s.keys {
-					b[1].Value = pub
+					b[1].Value = pub.Bytes()
 					break
 				}
 			case "missing":

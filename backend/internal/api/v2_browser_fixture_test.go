@@ -87,7 +87,8 @@ func TestOwnedE2BBrowserApp(t *testing.T) {
 	bindings := []authv2.SecretBinding{{FromEnv: "E2B_CLIENT", Value: []byte(config.ClientSecret)}, {FromEnv: "E2B_STATE", Value: bytesOf(17)}, {FromEnv: "E2B_TOKEN", Value: bytesOf(18)}}
 	selectedClock := clock.Load
 	if config.WallClock {
-		selectedClock = func() int64 { return time.Now().Unix() }
+		clock.Store(0)
+		selectedClock = func() int64 { return time.Now().Unix() + clock.Load() }
 	}
 	service, e := authv2.New(ctx, source, bindings, config.AppDSN, selectedClock)
 	if e != nil {

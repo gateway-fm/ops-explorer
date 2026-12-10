@@ -3,7 +3,6 @@
 package authv2
 
 import (
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -17,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 )
 
 var (
@@ -28,7 +29,9 @@ var (
 )
 
 const AppRole = "explorer_sso_app"
-const MaxTokenBytes = 16384
+const accessAlgorithm = "ML-DSA-65"
+const accessKeyType = "AKP"
+const MaxTokenBytes = 20 << 10
 const MaxCipherBytes = MaxTokenBytes + 28
 const MaxTime = int64(253402300799)
 
@@ -41,8 +44,10 @@ type SecretRef struct {
 	FromEnv string `json:"fromEnv"`
 }
 type PublicKey struct {
-	ID string `json:"id"`
-	X  string `json:"x"`
+	Kid string `json:"kid"`
+	Alg string `json:"alg"`
+	Kty string `json:"kty"`
+	Pub string `json:"pub"`
 }
 type Profile struct {
 	ID     string `json:"id"`
@@ -98,7 +103,7 @@ type Setup struct {
 type Source struct {
 	spec     SourceSpec
 	digest   [32]byte
-	keys     map[string]ed25519.PublicKey
+	keys     map[string]*mldsa65.PublicKey
 	profiles map[string]string
 	host     string
 	setup    []byte
@@ -206,7 +211,7 @@ func ParseSource(raw []byte, expected [32]byte) (*Source, error) {
 	if e != nil || callback.Scheme+"://"+callback.Host != s.AppOrigin || callback.User != nil || callback.Opaque != "" || callback.RawQuery != "" || callback.ForceQuery || callback.Fragment != "" || callback.String() != s.CallbackURI || len(s.CallbackURI) > 2048 || callback.Path != "/api/auth/callback" || path.Clean(callback.Path) != callback.Path || strings.ContainsAny(s.CallbackURI, "%\\ \t\r\n") || strings.Contains(callback.Path, "//") {
 		return nil, ErrInvalid
 	}
-	if s.APIVersion != "ops.explorer-sso/v2" || s.Kind != "ExplorerSSO" || !namePattern.MatchString(s.ClientID) || !envName.MatchString(s.ClientSecret.FromEnv) || !text(s.Issuer, 2048) || !text(s.Audience, 256) || !uuid(s.RecoveryEpoch) || !s.Limits.valid() || len(s.Keys) < 1 || len(s.Keys) > 8 || len(s.Profiles) < 1 || len(s.Profiles) > 64 {
+	if s.APIVersion != "ops.explorer-sso/v3" || s.Kind != "ExplorerSSO" || !namePattern.MatchString(s.ClientID) || !envName.MatchString(s.ClientSecret.FromEnv) || !text(s.Issuer, 2048) || !text(s.Audience, 256) || !uuid(s.RecoveryEpoch) || !s.Limits.valid() || len(s.Keys) < 1 || len(s.Keys) > 8 || len(s.Profiles) < 1 || len(s.Profiles) > 64 {
 		return nil, ErrInvalid
 	}
 	if !identifier.MatchString(s.StateKey.ID) || !identifier.MatchString(s.TokenKey.ID) || s.StateKey.ID == s.TokenKey.ID || !envName.MatchString(s.StateKey.FromEnv) || !envName.MatchString(s.TokenKey.FromEnv) || s.StateKey.FromEnv == s.TokenKey.FromEnv || s.StateKey.FromEnv == s.ClientSecret.FromEnv || s.TokenKey.FromEnv == s.ClientSecret.FromEnv {
@@ -219,13 +224,17 @@ func ParseSource(raw []byte, expected [32]byte) (*Source, error) {
 	if !ok || n.Sign() <= 0 || n.BitLen() > 256 || n.String() != s.Network.ChainID || !hashPattern.MatchString(s.Network.GenesisHash) || s.Network.GenesisHash == "0x"+strings.Repeat("0", 64) {
 		return nil, ErrInvalid
 	}
-	out := &Source{spec: s, digest: expected, host: app.Host, keys: map[string]ed25519.PublicKey{}, profiles: map[string]string{}}
+	out := &Source{spec: s, digest: expected, host: app.Host, keys: map[string]*mldsa65.PublicKey{}, profiles: map[string]string{}}
 	for _, k := range s.Keys {
-		b, e := base64.RawURLEncoding.Strict().DecodeString(k.X)
-		if !visible(k.ID, 128) || e != nil || len(b) != 32 || base64.RawURLEncoding.EncodeToString(b) != k.X || out.keys[k.ID] != nil || allZero(b) {
+		b, e := base64.RawURLEncoding.Strict().DecodeString(k.Pub)
+		if !visible(k.Kid, 128) || k.Alg != accessAlgorithm || k.Kty != accessKeyType || e != nil || len(b) != mldsa65.PublicKeySize || base64.RawURLEncoding.EncodeToString(b) != k.Pub || out.keys[k.Kid] != nil || allZero(b) {
 			return nil, ErrInvalid
 		}
-		out.keys[k.ID] = append(ed25519.PublicKey{}, b...)
+		pub := new(mldsa65.PublicKey)
+		if err := pub.UnmarshalBinary(b); err != nil {
+			return nil, ErrInvalid
+		}
+		out.keys[k.Kid] = pub
 	}
 	for _, p := range s.Profiles {
 		if !namePattern.MatchString(p.ID) || !digestPattern.MatchString(p.Digest) || out.profiles[p.ID] != "" {
