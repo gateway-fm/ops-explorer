@@ -144,7 +144,8 @@ offset pagination (`page`, `pageSize`).
 `/api/v1/stats` lists any value it cannot provide in `unavailable` (`totalBlocks`, `totalTransactions`,
 `totalAddresses`, `totalTokens`, `avgBlockTime`); a listed value is a `0` placeholder, not a count. Totals are
 unavailable while the indexer's stats backfill is still counting history, and every value is unavailable when the
-data source cannot be reached. `totalTokens` needs ops-indexer v0.5.0 or later.
+data source cannot be reached. `totalTokens` needs ops-indexer v0.5.0 or later; older indexers do not send it, so a
+token total of `0` is also reported as unavailable, including on a chain that has no tokens yet.
 
 ### Meta
 
