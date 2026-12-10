@@ -27,6 +27,13 @@ const sourcifyAPIBase = "https://sourcify.dev/server"
 
 const defaultLimit = 25
 
+// Privacy-mode budgets for GET /api/stats. The proxy and RPC calls run
+// concurrently, so the worst case is statsProxyTimeout.
+const (
+	statsProxyTimeout = 750 * time.Millisecond
+	statsRPCTimeout   = 200 * time.Millisecond
+)
+
 // publicChainFacts is the result of publicChainFactsFromRPC.
 type publicChainFacts struct {
 	totalBlocks  int64
@@ -46,12 +53,12 @@ func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 	if privacyEnabled {
 		w.Header().Set("Cache-Control", "private, no-store")
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 750*time.Millisecond)
+		ctx, cancel = context.WithTimeout(ctx, statsProxyTimeout)
 		defer cancel()
 		if s.rpc != nil {
 			rpcFacts = make(chan publicChainFacts, 1)
 			go func() {
-				rpcCtx, cancel := context.WithTimeout(r.Context(), 200*time.Millisecond)
+				rpcCtx, cancel := context.WithTimeout(r.Context(), statsRPCTimeout)
 				defer cancel()
 				total, avg, ok := publicChainFactsFromRPC(rpcCtx, s.rpc)
 				rpcFacts <- publicChainFacts{totalBlocks: total, avgBlockTime: avg, ok: ok}
