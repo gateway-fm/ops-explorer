@@ -223,12 +223,37 @@ type AddressInfo struct {
 }
 
 type ChainStats struct {
-	TotalBlocks       int64   `json:"totalBlocks"`
-	TotalTransactions int64   `json:"totalTransactions"`
-	TotalAddresses    int64   `json:"totalAddresses"`
-	TotalTokens       int64   `json:"totalTokens"`
-	AvgBlockTime      float64 `json:"avgBlockTime"`
-	PrivacyEnabled    bool    `json:"privacyEnabled"`
+	TotalBlocks       int64    `json:"totalBlocks"`
+	TotalTransactions int64    `json:"totalTransactions"`
+	TotalAddresses    int64    `json:"totalAddresses"`
+	TotalTokens       int64    `json:"totalTokens"`
+	AvgBlockTime      float64  `json:"avgBlockTime"`
+	PrivacyEnabled    bool     `json:"privacyEnabled"`
+	Unavailable       []string `json:"unavailable,omitempty"`
+}
+
+// ChainStatFields lists every ChainStats value a response can mark unavailable.
+func ChainStatFields() []string {
+	return []string{"totalBlocks", "totalTransactions", "totalAddresses", "totalTokens", "avgBlockTime"}
+}
+
+// ZeroUnavailable sets each value listed in Unavailable to a zero placeholder,
+// so a value the source could not provide never reads as a real count.
+func (s *ChainStats) ZeroUnavailable() {
+	for _, field := range s.Unavailable {
+		switch field {
+		case "totalBlocks":
+			s.TotalBlocks = 0
+		case "totalTransactions":
+			s.TotalTransactions = 0
+		case "totalAddresses":
+			s.TotalAddresses = 0
+		case "totalTokens":
+			s.TotalTokens = 0
+		case "avgBlockTime":
+			s.AvgBlockTime = 0
+		}
+	}
 }
 
 // RowAddressInfo is what a list page knows about an address in its rows.

@@ -3,6 +3,7 @@
 package indexerclient
 
 import (
+	"slices"
 	"testing"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -278,17 +279,59 @@ func TestMapChainStats(t *testing.T) {
 		TotalBlocks:         500,
 		TotalTransactions:   1000,
 		TotalAddresses:      50,
+		TotalTokens:         7,
 		AvgBlockTimeSeconds: 12.5,
 	}
 	out := mapChainStats(in)
-	if out.TotalBlocks != 500 || out.TotalTransactions != 1000 || out.TotalAddresses != 50 {
+	if out.TotalBlocks != 500 || out.TotalTransactions != 1000 || out.TotalAddresses != 50 || out.TotalTokens != 7 {
 		t.Errorf("counts: %+v", out)
 	}
 	if out.AvgBlockTime < 12.4 || out.AvgBlockTime > 12.6 {
 		t.Errorf("AvgBlockTime: %v", out.AvgBlockTime)
 	}
+	if len(out.Unavailable) != 0 {
+		t.Errorf("Unavailable = %v, want none for complete stats", out.Unavailable)
+	}
 	if out.PrivacyEnabled {
 		t.Error("PrivacyEnabled should be false for standalone block-explorer")
+	}
+}
+
+// While the indexer's stats backfill runs, every GetChainStats total is
+// partial (ops-indexer docs/API.md "Stats backfill"). Standalone must report
+// them unavailable, like privacy mode does, instead of showing partial counts
+// as real ones. The average block time covers recent blocks only and stays.
+func TestMapChainStats_StatsIncompleteMarksTotalsUnavailable(t *testing.T) {
+	out := mapChainStats(&indexerv1.ChainStats{
+		TotalBlocks:         500,
+		TotalTransactions:   1000,
+		TotalAddresses:      50,
+		TotalTokens:         7,
+		AvgBlockTimeSeconds: 2,
+		StatsIncomplete:     true,
+	})
+	want := []string{"totalBlocks", "totalTransactions", "totalAddresses", "totalTokens"}
+	if !slices.Equal(out.Unavailable, want) {
+		t.Fatalf("Unavailable = %v, want %v", out.Unavailable, want)
+	}
+	if out.TotalBlocks != 0 || out.TotalTransactions != 0 || out.TotalAddresses != 0 || out.TotalTokens != 0 {
+		t.Errorf("partial totals must be zero placeholders: %+v", out)
+	}
+	if out.AvgBlockTime != 2 {
+		t.Errorf("AvgBlockTime = %v, want 2 (not affected by the backfill)", out.AvgBlockTime)
+	}
+}
+
+// Indexers before total_tokens (field 13) send nothing, which decodes as 0.
+// A zero cannot be told apart from a missing field, so it is reported as
+// unavailable rather than as a possibly wrong 0.
+func TestMapChainStats_ZeroTokensUnavailable(t *testing.T) {
+	out := mapChainStats(&indexerv1.ChainStats{TotalBlocks: 5, TotalTransactions: 3, TotalAddresses: 2})
+	if !slices.Equal(out.Unavailable, []string{"totalTokens"}) {
+		t.Fatalf("Unavailable = %v, want [totalTokens]", out.Unavailable)
+	}
+	if out.TotalBlocks != 5 || out.TotalTransactions != 3 || out.TotalAddresses != 2 {
+		t.Errorf("other totals must stay: %+v", out)
 	}
 }
 

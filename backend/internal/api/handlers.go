@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,28 +27,78 @@ const sourcifyAPIBase = "https://sourcify.dev/server"
 
 const defaultLimit = 25
 
-func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
-	stats, err := s.provider.GetChainStats(r.Context())
-	if err != nil {
-		// Return minimal stats rather than failing — privacyEnabled must still be
-		// set correctly so the frontend shows the login button even when the
-		// explorer data store is unavailable.
-		stats = &types.ChainStats{}
-	}
-	stats.PrivacyEnabled = s.privacyClient != nil
+// Privacy-mode budgets for GET /api/stats. The proxy and RPC calls run
+// concurrently, so the worst case is statsProxyTimeout.
+const (
+	statsProxyTimeout = 750 * time.Millisecond
+	statsRPCTimeout   = 200 * time.Millisecond
+)
 
+// publicChainFacts is the result of publicChainFactsFromRPC.
+type publicChainFacts struct {
+	totalBlocks  int64
+	avgBlockTime float64
+	ok           bool
+}
+
+func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
+	privacyEnabled := s.privacyClient != nil
+	ctx := r.Context()
 	// In privacy mode, totalTransactions / totalAddresses flow through from
 	// the privacy proxy (RBAC-scoped per caller). totalBlocks and
 	// avgBlockTime are public chain-level facts, so we pull them straight
-	// from the node via RPC instead of relying on the proxy's view.
-	if stats.PrivacyEnabled && s.rpc != nil {
-		if total, avg, ok := publicChainFactsFromRPC(r.Context(), s.rpc); ok {
-			stats.TotalBlocks = total
-			if avg > 0 {
-				stats.AvgBlockTime = avg
+	// from the node via RPC instead of relying on the proxy's view. The two
+	// calls are independent and run concurrently.
+	var rpcFacts chan publicChainFacts
+	if privacyEnabled {
+		w.Header().Set("Cache-Control", "private, no-store")
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, statsProxyTimeout)
+		defer cancel()
+		if s.rpc != nil {
+			rpcFacts = make(chan publicChainFacts, 1)
+			go func() {
+				rpcCtx, cancel := context.WithTimeout(r.Context(), statsRPCTimeout)
+				defer cancel()
+				total, avg, ok := publicChainFactsFromRPC(rpcCtx, s.rpc)
+				rpcFacts <- publicChainFacts{totalBlocks: total, avgBlockTime: avg, ok: ok}
+			}()
+		}
+	}
+	upstream, err := s.provider.GetChainStats(ctx)
+	var stats types.ChainStats
+	if err != nil || upstream == nil {
+		stats.Unavailable = types.ChainStatFields()
+	} else {
+		stats = *upstream
+		stats.Unavailable = slices.Clone(upstream.Unavailable)
+	}
+	stats.PrivacyEnabled = privacyEnabled
+	if privacyEnabled {
+		suppressed := []string{"totalTokens"}
+		if _, viewingAs := ImpersonationFromContext(ctx); viewingAs {
+			// Older proxies can return totals for the target across organizations.
+			suppressed = append(suppressed, "totalTransactions", "totalAddresses")
+		}
+		for _, field := range suppressed {
+			if !slices.Contains(stats.Unavailable, field) {
+				stats.Unavailable = append(stats.Unavailable, field)
 			}
 		}
 	}
+
+	if rpcFacts != nil {
+		if facts := <-rpcFacts; facts.ok {
+			stats.TotalBlocks = facts.totalBlocks
+			if facts.avgBlockTime > 0 {
+				stats.AvgBlockTime = facts.avgBlockTime
+			}
+			stats.Unavailable = slices.DeleteFunc(stats.Unavailable, func(field string) bool {
+				return field == "totalBlocks" || (field == "avgBlockTime" && facts.avgBlockTime > 0)
+			})
+		}
+	}
+	stats.ZeroUnavailable()
 	writeJSON(w, stats)
 }
 

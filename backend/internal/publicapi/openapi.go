@@ -1,5 +1,7 @@
 package publicapi
 
+import "explorer/internal/types"
+
 func buildOpenAPISpec() map[string]any {
 	return map[string]any{
 		"openapi": "3.0.3",
@@ -338,6 +340,11 @@ func buildComponents() map[string]any {
 					"totalAddresses":    map[string]any{"type": "integer"},
 					"totalTokens":       map[string]any{"type": "integer"},
 					"avgBlockTime":      map[string]any{"type": "number"},
+					"unavailable": map[string]any{
+						"type":        "array",
+						"description": "Values the source could not provide; each carries a zero placeholder.",
+						"items":       map[string]any{"type": "string", "enum": types.ChainStatFields()},
+					},
 				},
 			},
 			"SyncStatus": map[string]any{

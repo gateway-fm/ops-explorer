@@ -7,6 +7,7 @@ import type { PseudonymizedTransaction, GrantedAddressResponse } from '../lib/ap
 import { formatWei, formatTimestamp, getNetworkCurrency } from '../lib/utils';
 import { useAuth } from '../lib/auth';
 import { useImpersonation } from '../hooks/useImpersonation';
+import { viewAsTokenFromParams } from '../lib/viewAs';
 import { grantLink } from './Transactions.disclosure';
 import { redirectToLogin } from '../lib/login';
 import { PageHeader } from '../components/PageHeader';
@@ -63,7 +64,7 @@ export function GrantedAddressPage() {
   const { isAuthenticated, isLoading: authLoading, auth } = useAuth();
   const { isActive } = useImpersonation();
   const [searchParams] = useSearchParams();
-  const viewingAs = isActive || searchParams.has('as');
+  const viewingAs = isActive || viewAsTokenFromParams(searchParams) !== null;
   const [activeTab, setActiveTab] = useState<TabId | null>(null);
   const [activityOffset, setActivityOffset] = useState(0);
   const activityLimit = 25;

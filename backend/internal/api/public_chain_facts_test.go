@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"explorer/internal/privacy"
@@ -184,7 +185,9 @@ func TestHandleGetStats_PrivacyRPCOverrideReplacesBlocksOnly(t *testing.T) {
 		"0x1":  "0x" + toHexU(1000),
 	}, false)
 	s := &Server{
-		provider:      &hpStub{chainStats: &types.ChainStats{TotalBlocks: 5, TotalTransactions: 100, TotalAddresses: 20}},
+		provider: &hpStub{chainStats: &types.ChainStats{
+			TotalTransactions: 100, TotalAddresses: 20, Unavailable: []string{"totalBlocks", "avgBlockTime", "totalTokens"},
+		}},
 		privacyClient: hpFakePrivacyClient(t),
 		rpc:           rpcClient,
 	}
@@ -207,6 +210,45 @@ func TestHandleGetStats_PrivacyRPCOverrideReplacesBlocksOnly(t *testing.T) {
 	}
 	if stats.TotalAddresses != 20 {
 		t.Errorf("TotalAddresses = %d, want 20 unchanged (proxy-scoped)", stats.TotalAddresses)
+	}
+	if len(stats.Unavailable) != 1 || stats.Unavailable[0] != "totalTokens" {
+		t.Errorf("Unavailable = %v, want only totalTokens after RPC recovery", stats.Unavailable)
+	}
+}
+
+func TestHandleGetStats_KeepsUpstreamAverageWhenRPCOnlyProvidesHeight(t *testing.T) {
+	tests := []struct {
+		name        string
+		upstream    *types.ChainStats
+		wantAverage float64
+		wantMissing bool
+	}{
+		{name: "known average", upstream: &types.ChainStats{AvgBlockTime: 3}, wantAverage: 3},
+		{name: "unknown average", upstream: &types.ChainStats{Unavailable: []string{"avgBlockTime"}}, wantMissing: true},
+		{name: "proxy outage", wantMissing: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &Server{
+				provider:      &hpStub{chainStats: tt.upstream},
+				privacyClient: hpFakePrivacyClient(t),
+				rpc:           hpRPCClient(t, "0x1", nil, false),
+			}
+			w := httptest.NewRecorder()
+			s.handleGetStats(w, httptest.NewRequest(http.MethodGet, "/api/stats", nil))
+			var stats types.ChainStats
+			if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || stats.TotalBlocks != 2 || !stats.PrivacyEnabled ||
+				stats.AvgBlockTime != tt.wantAverage || slices.Contains(stats.Unavailable, "avgBlockTime") != tt.wantMissing ||
+				slices.Contains(stats.Unavailable, "totalBlocks") {
+				t.Fatalf("unexpected stats response: status=%d body=%s", w.Code, w.Body)
+			}
+			if tt.upstream == nil && !slices.Contains(stats.Unavailable, "totalTransactions") {
+				t.Fatalf("proxy outage should keep private counts unavailable: %s", w.Body)
+			}
+		})
 	}
 }
 

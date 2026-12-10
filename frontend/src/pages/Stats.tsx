@@ -6,6 +6,7 @@ import { api } from '../lib/api';
 import { PageHeader } from '../components/PageHeader';
 import { features } from '../lib/features';
 import { FeatureUnavailable } from '../components/FeatureUnavailable';
+import { formatChainStat, useChainStats } from '../hooks/useChainStats';
 
 // ---------------------------------------------------------------------------
 // Chart definitions — hardcoded, mapping to backend chart line IDs
@@ -305,12 +306,7 @@ export default function Stats() {
   const [section, setSection] = useState<Section>('all');
   const [rangeIdx, setRangeIdx] = useState(1); // default 1M
 
-  const { data: stats } = useQuery({
-    queryKey: ['stats'],
-    queryFn: api.getStats,
-    refetchInterval: 30_000,
-    enabled: chartsEnabled,
-  });
+  const { data: stats } = useChainStats(chartsEnabled, 30_000);
 
   const range = TIME_RANGES[rangeIdx];
   const { from, to } = useMemo(() => getDateRange(range.days), [range.days]);
@@ -333,25 +329,25 @@ export default function Stats() {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-4">
         <CounterCard
           label="Total Blocks"
-          value={stats?.totalBlocks?.toLocaleString() ?? '-'}
+          value={formatChainStat(stats, 'totalBlocks')}
           icon={<Boxes className="w-5 h-5" />}
           color="blue"
         />
         <CounterCard
           label="Total Transactions"
-          value={stats?.totalTransactions?.toLocaleString() ?? '-'}
+          value={formatChainStat(stats, 'totalTransactions')}
           icon={<ArrowLeftRight className="w-5 h-5" />}
           color="green"
         />
         <CounterCard
           label="Total Addresses"
-          value={stats?.totalAddresses?.toLocaleString() ?? '-'}
+          value={formatChainStat(stats, 'totalAddresses')}
           icon={<Users className="w-5 h-5" />}
           color="purple"
         />
         <CounterCard
           label="Avg Block Time"
-          value={stats?.avgBlockTime ? `${stats.avgBlockTime.toFixed(2)}s` : '-'}
+          value={formatChainStat(stats, 'avgBlockTime')}
           icon={<Clock className="w-5 h-5" />}
           color="amber"
         />

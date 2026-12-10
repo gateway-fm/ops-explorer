@@ -12,11 +12,10 @@ const API_BASE = getConfig('VITE_API_URL', '/api');
  * X-Impersonate-Token header. Carrying it in the URL would expose it to
  * server logs / proxy headers; the header is the only sanctioned channel.
  */
-function defaultHeaders(extra?: HeadersInit): HeadersInit {
+function defaultHeaders(extra?: HeadersInit, impersonationToken = getImpersonationTokenHeader()): HeadersInit {
   const headers: Record<string, string> = {};
-  const token = getImpersonationTokenHeader();
-  if (token) {
-    headers['X-Impersonate-Token'] = token;
+  if (impersonationToken) {
+    headers['X-Impersonate-Token'] = impersonationToken;
   }
   if (extra) {
     // Merge: explicit per-call headers win over our defaults.
@@ -139,12 +138,16 @@ export interface AbiFragment {
   payable?: boolean;
 }
 
+export type ChainStatField = 'totalBlocks' | 'totalTransactions' | 'totalAddresses' | 'totalTokens' | 'avgBlockTime';
+
 export interface ChainStats {
   totalBlocks: number;
   totalTransactions: number;
   totalAddresses: number;
+  totalTokens?: number;
   avgBlockTime: number;
   privacyEnabled?: boolean;
+  unavailable?: ChainStatField[];
 }
 
 export interface RowAddressInfo {
@@ -472,11 +475,11 @@ export interface VersionInfo {
   buildTime: string;
 }
 
-async function fetchAPI<T>(endpoint: string, options?: RequestInit): Promise<T> {
+async function fetchAPI<T>(endpoint: string, options?: RequestInit, impersonationToken?: string | null): Promise<T> {
   const res = await fetch(`${API_BASE}${endpoint}`, {
     credentials: 'include',
     ...options,
-    headers: defaultHeaders(options?.headers),
+    headers: defaultHeaders(options?.headers, impersonationToken),
   });
 
   if (!res.ok) {
@@ -486,7 +489,18 @@ async function fetchAPI<T>(endpoint: string, options?: RequestInit): Promise<T> 
 }
 
 export const api = {
-  getStats: () => fetchAPI<ChainStats>('/stats'),
+  getStats: (impersonationToken?: string | null, signal?: AbortSignal) =>
+    fetchAPI<ChainStats>('/stats', { signal }, impersonationToken),
+  // The backend builds SSO login and privacy mode from the same
+  // PRIVACY_PROXY_URL, so the anonymous /auth/status `enabled` flag is the
+  // privacy flag without the cost of a /stats computation. Older backends
+  // omit `enabled`; only then fall back to /stats.
+  getPrivacyEnabled: async () => {
+    const status = await fetchAPI<{ enabled?: boolean }>('/auth/status', { credentials: 'omit' }, null);
+    if (typeof status.enabled === 'boolean') return status.enabled;
+    const stats = await fetchAPI<ChainStats>('/stats', { credentials: 'omit' }, null);
+    return stats.privacyEnabled ?? false;
+  },
 
   // Build identity of the running backend, stamped via -ldflags. Surfaced in
   // the footer so you can tell which build is deployed.

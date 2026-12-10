@@ -238,6 +238,12 @@ describe('Transactions disclosure composition', () => {
     expect(addresses).not.toHaveBeenCalled();
   });
 
+  it('treats an empty ?as= as no View-as and composes the viewer grants', async () => {
+    server.use(...grantHandlers());
+    renderWithProviders(<Transactions />, { initialEntries: ['/transactions?as='] });
+    await screen.findByText('Disclosed');
+  });
+
   it('resumes after bounded empty grant pages rather than declaring the feed empty', async () => {
     let calls = 0;
     server.use(

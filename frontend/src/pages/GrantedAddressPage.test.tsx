@@ -194,4 +194,24 @@ describe('GrantedAddressPage', () => {
     expect(screen.queryByText('0xdef')).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '0x12345678...' })).not.toBeInTheDocument();
   });
+
+  it('treats an empty ?as= as no View-as and loads the grant', async () => {
+    const metadata = vi.fn(() => HttpResponse.json({ grant_id: 'g', display_address: 'Grant-address', disclosure_level: 'full', scope_methods: ['transaction_history'] }));
+    server.use(
+      http.get(`${API}/privacy/grant/g/a`, metadata),
+      http.get(`${API}/privacy/grant/g/a/transactions`, () => HttpResponse.json({ transactions: [], address_labels: {} })),
+    );
+    renderWithProviders(<GrantedAddressPage />, { path: '/grant/:grantId/:addressId', initialEntries: ['/grant/g/a?as='] });
+    await screen.findByText('Grant-address');
+    expect(screen.queryByText('Disclosures are not available during View-as')).not.toBeInTheDocument();
+    expect(metadata).toHaveBeenCalled();
+  });
+
+  it('does not load the grant while a View-as URL is being restored', async () => {
+    const metadata = vi.fn(() => HttpResponse.json({ grant_id: 'g', display_address: 'Grant-address', disclosure_level: 'full' }));
+    server.use(http.get(`${API}/privacy/grant/g/a`, metadata));
+    renderWithProviders(<GrantedAddressPage />, { path: '/grant/:grantId/:addressId', initialEntries: ['/grant/g/a?as=restoring'] });
+    await screen.findByText('Disclosures are not available during View-as');
+    expect(metadata).not.toHaveBeenCalled();
+  });
 });

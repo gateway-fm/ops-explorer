@@ -3,6 +3,7 @@ package publicapi
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -758,11 +759,20 @@ func (s *Server) handleSearchSuggestions(w http.ResponseWriter, r *http.Request)
 
 // --- Stats ---
 
+// handleGetStats follows the explorer API's ChainStats contract: a value the
+// source cannot provide is listed in `unavailable` with a zero placeholder,
+// and a failed source marks every value unavailable.
 func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
-	stats, err := s.provider.GetChainStats(r.Context())
-	if err != nil {
-		stats = &types.ChainStats{}
+	upstream, err := s.provider.GetChainStats(r.Context())
+	var stats types.ChainStats
+	if err != nil || upstream == nil {
+		stats.Unavailable = types.ChainStatFields()
+	} else {
+		// Copy: the provider's stats may be a shared cache entry.
+		stats = *upstream
+		stats.Unavailable = slices.Clone(upstream.Unavailable)
 	}
+	stats.ZeroUnavailable()
 	writeJSON(w, stats)
 }
 
