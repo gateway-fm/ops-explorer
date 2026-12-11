@@ -279,7 +279,7 @@ function TransactionDetailView({ hash }: { hash?: string }) {
                       />
                     );
                   })}
-                  <ShowMore hasMore={transferPages.hasMore} loading={transferPages.loadingMore} onMore={transferPages.loadMore} testId="transfers-show-more" />
+                  <ShowMore hasMore={transferPages.hasMore} loading={transferPages.loadingMore} failed={transferPages.loadMoreFailed} onMore={transferPages.loadMore} testId="transfers-show-more" />
                 </div>
               </div>
             )}
@@ -391,7 +391,7 @@ function TransactionDetailView({ hash }: { hash?: string }) {
           {logs.map((log) => (
             <LogCard key={`${log.txHash}-${log.logIndex}`} log={log} />
           ))}
-          <ShowMore hasMore={logPages.hasMore} loading={logPages.loadingMore} onMore={logPages.loadMore} testId="logs-show-more" />
+          <ShowMore hasMore={logPages.hasMore} loading={logPages.loadingMore} failed={logPages.loadMoreFailed} onMore={logPages.loadMore} testId="logs-show-more" />
         </div>
       )}
 
@@ -400,7 +400,7 @@ function TransactionDetailView({ hash }: { hash?: string }) {
         <CallTraceTree
           tx={tx}
           internalTxs={internalTxs}
-          more={<ShowMore hasMore={internalPages.hasMore} loading={internalPages.loadingMore} onMore={internalPages.loadMore} testId="trace-show-more" />}
+          more={<ShowMore hasMore={internalPages.hasMore} loading={internalPages.loadingMore} failed={internalPages.loadMoreFailed} onMore={internalPages.loadMore} testId="trace-show-more" />}
           countLabel={listCount(internalTxs.length, internalPages.hasMore)}
         />
       )}

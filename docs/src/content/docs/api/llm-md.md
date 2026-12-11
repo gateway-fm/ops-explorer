@@ -13,7 +13,8 @@ https://explorer.example/tx/0x5c50…e1a9/llm.md     # same page as Markdown
 ```
 
 The index of pages and URL patterns is at `/llms.txt` (the [llms.txt](https://llmstxt.org/)
-convention). Behind the frontend image's nginx, a request for an HTML page with
+convention). Behind the frontend image's nginx with `AGENT_ENDPOINTS=true` (see
+[How it is served](#how-it-is-served)), a request for an HTML page with
 `Accept: text/markdown` gets the Markdown version too.
 
 ## Pages

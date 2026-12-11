@@ -3,11 +3,12 @@
 #
 # Builds the image's nginx runtime (without the app build), runs it next to a
 # stub that answers as both `api` and `public-api`, and checks:
-#   - by default, and with PRIVACY_MODE set, /llm.md pages, /llms.txt and /mcp
+#   - by default, and in privacy mode, /llm.md pages, /llms.txt and /mcp
 #     answer 404 and nothing reaches the public-api, although one is running;
 #   - with AGENT_ENDPOINTS=true they reach the public-api, and Accept:
 #     text/markdown requests for HTML pages are rewritten to /llm.md;
-#   - AGENT_ENDPOINTS=true together with PRIVACY_MODE, or an unknown
+#   - AGENT_ENDPOINTS=true in privacy mode (PRIVACY_MODE, or the frontend's own
+#     VITE_PRIVACY_MODE=true), or an unknown
 #     AGENT_ENDPOINTS value, stops the container at startup.
 #
 # Usage: frontend/deploy/test-nginx.sh   (needs Docker)
@@ -121,6 +122,9 @@ expect_closed "$(start_frontend default)"
 echo "PRIVACY_MODE=true:"
 expect_closed "$(start_frontend privacy PRIVACY_MODE=true)"
 
+echo "VITE_PRIVACY_MODE=true:"
+expect_closed "$(start_frontend vite-privacy VITE_PRIVACY_MODE=true)"
+
 echo "AGENT_ENDPOINTS=false:"
 expect_closed "$(start_frontend off AGENT_ENDPOINTS=false)"
 
@@ -136,8 +140,9 @@ expect "$port" GET /blocks 'text/html' 200 '!stub-upstream'
 expect "$port" GET /assets/app.js 'text/markdown' 404 '!stub-upstream'
 
 echo "refused configurations:"
-expect_refused privacy-on 'not allowed when PRIVACY_MODE' AGENT_ENDPOINTS=true PRIVACY_MODE=true
-expect_refused privacy-on-1 'not allowed when PRIVACY_MODE' AGENT_ENDPOINTS=true PRIVACY_MODE=1
+expect_refused privacy-on 'not allowed in privacy mode' AGENT_ENDPOINTS=true PRIVACY_MODE=true
+expect_refused privacy-on-1 'not allowed in privacy mode' AGENT_ENDPOINTS=true PRIVACY_MODE=1
+expect_refused vite-privacy-on 'not allowed in privacy mode' AGENT_ENDPOINTS=true VITE_PRIVACY_MODE=true
 expect_refused unknown 'must be true or false' AGENT_ENDPOINTS=yes
 
 if [ "$fails" != 0 ]; then

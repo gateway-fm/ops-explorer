@@ -22,6 +22,7 @@ export function useTxListPages<T>(
     rows,
     hasMore: q.hasNextPage,
     loadingMore: q.isFetchingNextPage,
+    loadMoreFailed: q.isFetchNextPageError,
     loadMore: () => { void q.fetchNextPage(); },
   };
 }

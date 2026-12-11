@@ -4,11 +4,13 @@ package indexerclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"testing"
 
 	indexerv1 "explorer/gen/go/chain_indexer/v1"
+	"explorer/internal/api"
 )
 
 // pagedLogs serves total logs for one transaction in pages of the requested size,
@@ -165,5 +167,46 @@ func TestTxScopedPageEndsOnARepeatedCursor(t *testing.T) {
 	_, next, err := p.GetTransfersByTransactionPage(context.Background(), "0xtx", "same", 50)
 	if err != nil || next != "" {
 		t.Errorf("next %q, err %v; want no next page", next, err)
+	}
+}
+
+// Released indexers return a transaction's whole list for a by_tx_hash read and
+// ignore the page: the client cuts the pages itself, with its own offset cursor.
+func TestTxScopedPageCutsAWholeList(t *testing.T) {
+	calls := 0
+	p := setupProvider(t, &fakeIndexer{
+		listInternal: func(*indexerv1.ListInternalTransactionsRequest) (*indexerv1.ListInternalTransactionsResponse, error) {
+			calls++
+			rows := make([]*indexerv1.InternalTransaction, 120)
+			for i := range rows {
+				rows[i] = &indexerv1.InternalTransaction{TraceAddress: strconv.Itoa(i)}
+			}
+			return &indexerv1.ListInternalTransactionsResponse{InternalTransactions: rows, Page: &indexerv1.PageResponse{}}, nil
+		},
+	})
+	ctx := context.Background()
+	var got []string
+	cursor := ""
+	for range 5 {
+		rows, next, err := p.GetInternalTransactionsByTxPage(ctx, "0xtx", cursor, 50)
+		if err != nil {
+			t.Fatalf("cursor %q: %v", cursor, err)
+		}
+		if len(rows) > 50 {
+			t.Fatalf("cursor %q: %d rows, want at most 50", cursor, len(rows))
+		}
+		for _, r := range rows {
+			got = append(got, r.TraceAddress)
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	if len(got) != 120 || got[0] != "0" || got[119] != "119" || calls != 3 {
+		t.Errorf("read %d rows in %d calls, want 120 in order in 3", len(got), calls)
+	}
+	if _, _, err := p.GetInternalTransactionsByTxPage(ctx, "0xtx", "offset:500", 50); !errors.Is(err, api.ErrBadCursor) {
+		t.Errorf("offset past the list: err %v, want ErrBadCursor", err)
 	}
 }

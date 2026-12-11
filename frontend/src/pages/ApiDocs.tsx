@@ -138,11 +138,9 @@ const endpointGroups: EndpointGroup[] = [
           { name: 'limit', type: 'integer', required: false, description: 'Rows per page. Default 50, max 100.' },
           { name: 'cursor', type: 'string', required: false, description: 'The X-Next-Cursor response header of the previous page. The header is absent on the last page.' },
         ],
-        exampleResponse: {
-          logs: [
-            { logIndex: 0, address: '0xabc...', topics: ['0xddf...'], data: '0x...' },
-          ],
-        },
+        exampleResponse: [
+          { logIndex: 0, address: '0xabc...', topics: ['0xddf...'], data: '0x...' },
+        ],
       },
       {
         method: 'GET',
@@ -153,11 +151,9 @@ const endpointGroups: EndpointGroup[] = [
           { name: 'limit', type: 'integer', required: false, description: 'Rows per page. Default 50, max 100.' },
           { name: 'cursor', type: 'string', required: false, description: 'The X-Next-Cursor response header of the previous page. The header is absent on the last page.' },
         ],
-        exampleResponse: {
-          transfers: [
-            { from: '0x1234...', to: '0x5678...', value: '1000000', tokenAddress: '0xtoken...' },
-          ],
-        },
+        exampleResponse: [
+          { from: '0x1234...', to: '0x5678...', value: '1000000', tokenAddress: '0xtoken...' },
+        ],
       },
       {
         method: 'GET',
@@ -168,11 +164,9 @@ const endpointGroups: EndpointGroup[] = [
           { name: 'limit', type: 'integer', required: false, description: 'Rows per page. Default 50, max 100.' },
           { name: 'cursor', type: 'string', required: false, description: 'The X-Next-Cursor response header of the previous page. The header is absent on the last page.' },
         ],
-        exampleResponse: {
-          internalTransactions: [
-            { from: '0x1234...', to: '0x5678...', value: '500000000000000000', type: 'CALL' },
-          ],
-        },
+        exampleResponse: [
+          { from: '0x1234...', to: '0x5678...', value: '500000000000000000', type: 'CALL' },
+        ],
       },
       {
         method: 'GET',

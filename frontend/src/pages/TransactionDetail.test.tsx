@@ -185,6 +185,29 @@ describe('TransactionDetail', () => {
     expect(screen.queryByTestId('trace-show-more')).not.toBeInTheDocument();
   });
 
+  it('says so when the next page fails, and retries', async () => {
+    let fail = true;
+    const page = paged(manyLogs(70));
+    server.use(
+      http.get(`${API}/transactions/${hash}/logs`, (info) => {
+        if (new URL(info.request.url).searchParams.get('cursor') && fail) return HttpResponse.json({}, { status: 500 });
+        return page(info);
+      }),
+      ...txEndpoints(),
+      noContract(),
+    );
+    mount();
+    await userEvent.click(await screen.findByTestId('tab-logs'));
+    await waitFor(() => expect(screen.getAllByTestId('log-card')).toHaveLength(50));
+    await userEvent.click(screen.getByTestId('logs-show-more'));
+    await waitFor(() => expect(screen.getByTestId('logs-show-more-error')).toBeInTheDocument());
+    expect(screen.getAllByTestId('log-card')).toHaveLength(50);
+    fail = false;
+    await userEvent.click(screen.getByTestId('logs-show-more'));
+    await waitFor(() => expect(screen.getAllByTestId('log-card')).toHaveLength(70));
+    expect(screen.queryByTestId('logs-show-more-error')).not.toBeInTheDocument();
+  });
+
   it('starts the next transaction on one page again', async () => {
     const other = '0x' + 'b'.repeat(64);
     function GoToOther() {
