@@ -83,6 +83,13 @@ the values below are deploy-time fallbacks.
 | `VITE_NETWORK_NAME` | No | Network name shown in MetaMask. |
 | `VITE_NETWORK_CURRENCY` | No | Native currency symbol shown in MetaMask. Default: `ETH`. |
 
+The frontend image's nginx also reads these at startup:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `AGENT_ENDPOINTS` | `false` | `true` proxies the [Markdown pages](../../api/llm-md/) (`/llm.md`, `/llms.txt`) and the [MCP server](../../api/mcp/) (`/mcp`) to the public API. Otherwise those paths answer `404`. Any other value stops the container. |
+| `PRIVACY_MODE` | `false` | Set by `docker-compose.privacy.yml`. Any value other than `false`, or `VITE_PRIVACY_MODE=true`, makes `AGENT_ENDPOINTS=true` a startup error: the public API reads the indexer directly, past the Open Privacy Suite. |
+
 :::caution[Wallets in privacy mode]
 In **standalone** mode a wallet uses `VITE_RPC_URL` to talk to the node directly. In
 **privacy** mode the wallet cannot reach the chain directly; it connects through a locally-run
@@ -97,4 +104,5 @@ wallet's target there. See [Wallet Access](../../privacy/wallet-access/).
 | `ENABLE_PRICE` | `true` (standalone) | Enables the CoinGecko price refresher and `/price` data source. |
 | `PRICE_COIN_ID` | `ethereum` | CoinGecko coin id to price (set per chain). |
 | `PRICE_CURRENCY` | `usd` | Fiat currency for the price quote. |
+| `NETWORK_CURRENCY` | `ETH` | Native currency symbol in transaction flow text (api and public-api). Set it to the same value as the frontend's `VITE_NETWORK_CURRENCY`. |
 | `SSO_CLIENT_ID` | `explorer` | OAuth client id (privacy mode — must match the Open Privacy Suite). |

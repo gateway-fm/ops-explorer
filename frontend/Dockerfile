@@ -28,18 +28,20 @@ ENV VITE_RPC_URL=$VITE_RPC_URL
 
 RUN npm run build
 
-FROM nginx:1.31.9-alpine@sha256:90b6bd2aec278b16b98221d64deb1d6d35d164567f507ab0716e6053878315aa
+# The nginx runtime without the built app; frontend/deploy/test-nginx.sh
+# builds this target alone to test the routing.
+FROM nginx:1.31.9-alpine@sha256:90b6bd2aec278b16b98221d64deb1d6d35d164567f507ab0716e6053878315aa AS runtime
 
 # Refresh runtime packages and fail if the Brotli security fix is unavailable.
 RUN apk update --no-cache && apk upgrade --no-cache \
     && apk add --no-cache "brotli-libs>=1.2.1-r0"
 
-COPY --from=builder /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY nginx/agent-endpoints-on.conf nginx/agent-endpoints-off.conf /etc/nginx/agent-endpoints.d/
 
 # Create nginx cache/pid directories writable by non-root
-RUN mkdir -p /var/cache/nginx /var/run && \
-    chown -R nginx:nginx /var/cache/nginx /var/run /usr/share/nginx/html /etc/nginx/conf.d && \
+RUN mkdir -p /var/cache/nginx /var/run /etc/nginx/agent-endpoints && \
+    chown -R nginx:nginx /var/cache/nginx /var/run /usr/share/nginx/html /etc/nginx/conf.d /etc/nginx/agent-endpoints && \
     sed -i 's|/run/nginx.pid|/tmp/nginx.pid|' /etc/nginx/nginx.conf
 
 # Copy entrypoint script
@@ -51,3 +53,7 @@ EXPOSE 80
 USER nginx
 
 ENTRYPOINT ["/entrypoint.sh"]
+
+FROM runtime
+
+COPY --from=builder --chown=nginx:nginx /app/dist /usr/share/nginx/html

@@ -113,6 +113,8 @@ services:
       RPC_URL: ${RPC_URL:?Set RPC_URL}
       # Standalone mode — chain data via chain-indexer over gRPC.
       INDEXER_URL: chain-indexer:50051
+      # Native currency symbol in transaction flow text; same value as the frontend's.
+      NETWORK_CURRENCY: ${NETWORK_CURRENCY:-ETH}
 
       # --- Server ---
       API_PORT: "8080"                              # Internal port (mapped via Docker)
@@ -156,6 +158,15 @@ services:
       # --- Rate limiting ---
       RATE_LIMIT: ${RATE_LIMIT:-100}                # Max requests per time window per IP
       RATE_LIMIT_WINDOW: ${RATE_LIMIT_WINDOW:-1m}   # Time window (e.g. 30s, 1m, 5m)
+
+      # --- Markdown pages (/llm.md) ---
+      NETWORK_NAME: ${NETWORK_NAME:-My Chain}       # Title: "<name> block explorer"
+      NETWORK_CURRENCY: ${NETWORK_CURRENCY:-ETH}    # Native currency symbol (pages and flow text)
+
+      # --- MCP server (/mcp) ---
+      # SHA-256 hex digests of the accepted API keys, comma-separated; unset = off.
+      # printf '%s' "$KEY" | sha256sum | cut -d' ' -f1
+      MCP_API_KEY_SHA256: ${MCP_API_KEY_SHA256:-}
     depends_on:
       postgres:
         condition: service_healthy

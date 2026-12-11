@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -41,6 +42,7 @@ type fakeIndexer struct {
 	getBlock         func(*indexerv1.GetBlockRequest) (*indexerv1.Block, error)
 	getLatest        func() (*indexerv1.LatestBlockNumber, error)
 	getTransaction   func(*indexerv1.GetTransactionRequest) (*indexerv1.Transaction, error)
+	txHeader         metadata.MD // response header GetTransaction sends, if any
 	getAddress       func(*indexerv1.GetAddressRequest) (*indexerv1.Address, error)
 	getChainStats    func() (*indexerv1.ChainStats, error)
 	getSyncStatus    func() (*indexerv1.SyncStatus, error)
@@ -69,6 +71,11 @@ func (f *fakeIndexer) GetLatestBlockNumber(ctx context.Context, _ *indexerv1.Emp
 	return f.getLatest()
 }
 func (f *fakeIndexer) GetTransaction(ctx context.Context, req *indexerv1.GetTransactionRequest) (*indexerv1.Transaction, error) {
+	if f.txHeader != nil {
+		if err := grpc.SetHeader(ctx, f.txHeader); err != nil {
+			return nil, err
+		}
+	}
 	return f.getTransaction(req)
 }
 func (f *fakeIndexer) GetAddress(ctx context.Context, req *indexerv1.GetAddressRequest) (*indexerv1.Address, error) {
@@ -235,6 +242,40 @@ func TestProvider_GetTransaction(t *testing.T) {
 	}
 }
 
+// The indexer marks a transaction it answered from the node (its block is pruned) with
+// the x-indexer-source header; the provider carries that onto the transaction.
+func TestProvider_GetTransactionServedFromNode(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		header metadata.MD
+		want   bool
+	}{
+		{"no header", nil, false},
+		{"from the node", metadata.Pairs("x-indexer-source", "node"), true},
+		{"other source", metadata.Pairs("x-indexer-source", "db"), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := setupProvider(t, &fakeIndexer{
+				txHeader: c.header,
+				getTransaction: func(*indexerv1.GetTransactionRequest) (*indexerv1.Transaction, error) {
+					return &indexerv1.Transaction{Hash: "0xtx", BlockNumber: 5}, nil
+				},
+			})
+			tx, err := p.GetTransaction(context.Background(), "0xtx")
+			if err != nil || tx == nil {
+				t.Fatalf("tx %+v err %v", tx, err)
+			}
+			if tx.ServedFromNode != c.want {
+				t.Errorf("GetTransaction ServedFromNode = %v, want %v", tx.ServedFromNode, c.want)
+			}
+			tx, err = p.GetTransactionWithCategories(context.Background(), "0xtx")
+			if err != nil || tx == nil || tx.ServedFromNode != c.want {
+				t.Errorf("GetTransactionWithCategories: tx %+v err %v, want ServedFromNode %v", tx, err, c.want)
+			}
+		})
+	}
+}
+
 func TestProvider_GetAddressStats(t *testing.T) {
 	p := setupProvider(t, &fakeIndexer{
 		getAddress: func(req *indexerv1.GetAddressRequest) (*indexerv1.Address, error) {
@@ -357,7 +398,7 @@ func TestProvider_GetLogsByTransaction(t *testing.T) {
 			}, nil
 		},
 	})
-	logs, err := p.GetLogsByTransaction(context.Background(), "0xtx")
+	logs, err := p.GetAllLogsByTransaction(context.Background(), "0xtx")
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}

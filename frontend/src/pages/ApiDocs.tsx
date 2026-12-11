@@ -132,40 +132,56 @@ const endpointGroups: EndpointGroup[] = [
       {
         method: 'GET',
         path: '/api/v1/transactions/{hash}/logs',
-        description: 'Get event logs emitted by a transaction.',
+        description: 'Get event logs emitted by a transaction, one page at a time.',
         params: [
           { name: 'hash', type: 'string', required: true, description: 'Transaction hash, 0x-prefixed (path parameter).' },
+          { name: 'limit', type: 'integer', required: false, description: 'Rows per page. Default 50, max 100.' },
+          { name: 'cursor', type: 'string', required: false, description: 'The X-Next-Cursor response header of the previous page. The header is absent on the last page.' },
         ],
-        exampleResponse: {
-          logs: [
-            { logIndex: 0, address: '0xabc...', topics: ['0xddf...'], data: '0x...' },
-          ],
-        },
+        exampleResponse: [
+          { logIndex: 0, address: '0xabc...', topics: ['0xddf...'], data: '0x...' },
+        ],
       },
       {
         method: 'GET',
         path: '/api/v1/transactions/{hash}/transfers',
-        description: 'Get token transfers within a transaction.',
+        description: 'Get token transfers within a transaction, one page at a time.',
         params: [
           { name: 'hash', type: 'string', required: true, description: 'Transaction hash, 0x-prefixed (path parameter).' },
+          { name: 'limit', type: 'integer', required: false, description: 'Rows per page. Default 50, max 100.' },
+          { name: 'cursor', type: 'string', required: false, description: 'The X-Next-Cursor response header of the previous page. The header is absent on the last page.' },
         ],
-        exampleResponse: {
-          transfers: [
-            { from: '0x1234...', to: '0x5678...', value: '1000000', tokenAddress: '0xtoken...' },
-          ],
-        },
+        exampleResponse: [
+          { from: '0x1234...', to: '0x5678...', value: '1000000', tokenAddress: '0xtoken...' },
+        ],
       },
       {
         method: 'GET',
         path: '/api/v1/transactions/{hash}/internal',
-        description: 'Get internal transactions (traces) for a transaction.',
+        description: 'Get internal transactions (traces) for a transaction, one page at a time.',
+        params: [
+          { name: 'hash', type: 'string', required: true, description: 'Transaction hash, 0x-prefixed (path parameter).' },
+          { name: 'limit', type: 'integer', required: false, description: 'Rows per page. Default 50, max 100.' },
+          { name: 'cursor', type: 'string', required: false, description: 'The X-Next-Cursor response header of the previous page. The header is absent on the last page.' },
+        ],
+        exampleResponse: [
+          { from: '0x1234...', to: '0x5678...', value: '500000000000000000', type: 'CALL' },
+        ],
+      },
+      {
+        method: 'GET',
+        path: '/api/v1/transactions/{hash}/flow',
+        description: 'Get the transaction as ordered plain-language steps: calls, native and token transfers, and events. Built from the indexer\'s stored data, with no trace call; at most 250 steps.',
         params: [
           { name: 'hash', type: 'string', required: true, description: 'Transaction hash, 0x-prefixed (path parameter).' },
         ],
         exampleResponse: {
-          internalTransactions: [
-            { from: '0x1234...', to: '0x5678...', value: '500000000000000000', type: 'CALL' },
+          summary: 'The sender 0x1234…5678 called deposit on Vault. It led to 3 internal calls, 1 token transfer and 2 events.',
+          steps: [
+            { index: 0, kind: 'call', from: '0x1234...', to: '0xabcd...', method: 'deposit', text: 'The sender 0x1234…5678 called deposit on Vault' },
+            { index: 1, kind: 'token_transfer', from: '0x1234...', to: '0xabcd...', token: { symbol: 'USDC', amount: '100' }, text: 'The sender 0x1234…5678 sent 100 USDC to Vault' },
           ],
+          truncated: false,
         },
       },
     ],

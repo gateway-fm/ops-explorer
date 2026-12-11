@@ -128,6 +128,8 @@ services:
       # privacy-mode deployments set PRIVACY_PROXY_URL.
       INDEXER_URL: ${INDEXER_URL:-}
       PRIVACY_PROXY_URL: ${PRIVACY_PROXY_URL:-}
+      # Native currency in transaction flow text (the Flow tab); empty means ETH.
+      NETWORK_CURRENCY: ${VITE_NETWORK_CURRENCY:-${NETWORK_CURRENCY:-}}
       PRIVACY_PROXY_PUBLIC_URL: ${PRIVACY_PROXY_PUBLIC_URL:-}
       SSO_REDIRECT_URI: ${SSO_REDIRECT_URI:-}
       # REQUIRED in privacy mode (empty → fail-closed startup error). Set to the
@@ -151,6 +153,12 @@ services:
       # public-api also reads chain data via chain-indexer (RD-855 Phase 6).
       # Operator must set INDEXER_URL — same as api, no default.
       INDEXER_URL: ${INDEXER_URL:-}
+      # Title and currency of the /llm.md pages; same inputs as the frontend.
+      NETWORK_NAME: ${VITE_NETWORK_NAME:-${NETWORK_NAME:-}}
+      NETWORK_CURRENCY: ${VITE_NETWORK_CURRENCY:-${NETWORK_CURRENCY:-}}
+      # MCP server at /mcp: SHA-256 hex digests of the accepted API keys
+      # (comma-separated). Unset = /mcp is off.
+      MCP_API_KEY_SHA256: ${MCP_API_KEY_SHA256:-}
     # See `api` above for the port-mapping rationale.
 
   # indexer service removed — chain data comes from gateway-fm/ops-indexer
@@ -192,6 +200,9 @@ services:
       # the multi-network switcher, set this to "true" AND serve a
       # featured-networks.json listing >= 2 networks. See https://gateway-fm.github.io/ops-explorer/configuration/network-modes/.
       VITE_MULTI_NETWORK_ENABLED: "false"
+      # Agent endpoints (/llm.md pages, /llms.txt, /mcp), proxied to the
+      # public-api. Off unless set to "true"; refused in privacy mode.
+      AGENT_ENDPOINTS: ${AGENT_ENDPOINTS:-false}
 
 volumes:
   indexer_postgres_data:

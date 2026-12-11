@@ -1,0 +1,224 @@
+//go:build !privacy
+
+package indexerclient
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"testing"
+
+	indexerv1 "explorer/gen/go/chain_indexer/v1"
+	"explorer/internal/api"
+)
+
+// pagedLogs serves total logs for one transaction in pages of the requested size,
+// with a numeric cursor, the way the indexer pages a by_tx_hash read.
+func pagedLogs(total int, calls *int) func(*indexerv1.ListLogsRequest) (*indexerv1.ListLogsResponse, error) {
+	return func(req *indexerv1.ListLogsRequest) (*indexerv1.ListLogsResponse, error) {
+		*calls++
+		start, _ := strconv.Atoi(req.GetPage().GetCursor())
+		size := int(req.GetPage().GetPageSize())
+		if size <= 0 || size > 100 {
+			size = 25
+		}
+		end := min(start+size, total)
+		logs := make([]*indexerv1.Log, 0, end-start)
+		for i := start; i < end; i++ {
+			logs = append(logs, &indexerv1.Log{LogIndex: uint32(i), Address: "0xc"})
+		}
+		next := ""
+		if end < total {
+			next = strconv.Itoa(end)
+		}
+		return &indexerv1.ListLogsResponse{Logs: logs, Page: &indexerv1.PageResponse{NextCursor: next}}, nil
+	}
+}
+
+func TestTxScopedReadsFollowTheCursor(t *testing.T) {
+	for _, c := range []struct{ total, want, calls int }{
+		{total: 0, want: 0, calls: 1},
+		{total: 25, want: 25, calls: 1},
+		{total: 260, want: 260, calls: 3},
+		{total: maxTxScopedRows + 250, want: maxTxScopedRows, calls: maxTxScopedRows / txScopedPageSize},
+	} {
+		t.Run(fmt.Sprint(c.total), func(t *testing.T) {
+			calls := 0
+			p := setupProvider(t, &fakeIndexer{listLogs: pagedLogs(c.total, &calls)})
+			logs, err := p.GetAllLogsByTransaction(context.Background(), "0xtx")
+			if err != nil {
+				t.Fatalf("err: %v", err)
+			}
+			if len(logs) != c.want || calls != c.calls {
+				t.Errorf("got %d logs in %d calls, want %d in %d", len(logs), calls, c.want, c.calls)
+			}
+			for i, l := range logs {
+				if l.LogIndex != i {
+					t.Fatalf("log %d has index %d: pages out of order", i, l.LogIndex)
+				}
+			}
+		})
+	}
+}
+
+func TestTxScopedReadsStopOnARepeatedCursor(t *testing.T) {
+	calls := 0
+	p := setupProvider(t, &fakeIndexer{
+		listTransfers: func(*indexerv1.ListTokenTransfersRequest) (*indexerv1.ListTokenTransfersResponse, error) {
+			calls++
+			return &indexerv1.ListTokenTransfersResponse{
+				Transfers: []*indexerv1.TokenTransfer{{LogIndex: 1}},
+				Page:      &indexerv1.PageResponse{NextCursor: "same"},
+			}, nil
+		},
+	})
+	rows, err := p.GetAllTransfersByTransaction(context.Background(), "0xtx")
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(rows) != 2 || calls != 2 {
+		t.Errorf("got %d rows in %d calls, want 2 in 2", len(rows), calls)
+	}
+}
+
+func TestInternalTxsByTxPagesAndKeepsCreateTarget(t *testing.T) {
+	var cursors []string
+	p := setupProvider(t, &fakeIndexer{
+		listInternal: func(req *indexerv1.ListInternalTransactionsRequest) (*indexerv1.ListInternalTransactionsResponse, error) {
+			cursors = append(cursors, req.GetPage().GetCursor())
+			if req.GetPage().GetCursor() == "" {
+				return &indexerv1.ListInternalTransactionsResponse{
+					InternalTransactions: []*indexerv1.InternalTransaction{{TraceAddress: "0", CallType: "call", To: "0xa"}},
+					Page:                 &indexerv1.PageResponse{NextCursor: "p2"},
+				}, nil
+			}
+			return &indexerv1.ListInternalTransactionsResponse{
+				InternalTransactions: []*indexerv1.InternalTransaction{{TraceAddress: "1", CallType: "create2", ContractAddress: "0xnew"}},
+			}, nil
+		},
+	})
+	rows, err := p.GetAllInternalTransactionsByTx(context.Background(), "0xtx")
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(rows) != 2 || fmt.Sprint(cursors) != "[ p2]" {
+		t.Fatalf("got %d rows, cursors %q", len(rows), cursors)
+	}
+	if rows[1].To == nil || *rows[1].To != "0xnew" {
+		t.Errorf("CREATE2 target = %v, want the new contract's address", rows[1].To)
+	}
+}
+
+func TestTxScopedReadsStopOnAnEmptyPage(t *testing.T) {
+	calls := 0
+	p := setupProvider(t, &fakeIndexer{
+		listLogs: func(*indexerv1.ListLogsRequest) (*indexerv1.ListLogsResponse, error) {
+			calls++
+			// No rows, but always a fresh cursor: without the empty-page stop this never ends.
+			return &indexerv1.ListLogsResponse{Page: &indexerv1.PageResponse{NextCursor: strconv.Itoa(calls)}}, nil
+		},
+	})
+	rows, err := p.GetAllLogsByTransaction(context.Background(), "0xtx")
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(rows) != 0 || calls != 1 {
+		t.Errorf("got %d rows in %d calls, want 0 in 1", len(rows), calls)
+	}
+}
+
+// The JSON list endpoints read one page per request: exactly one indexer call,
+// with the requested size and cursor.
+func TestTxScopedPageReadsOnePage(t *testing.T) {
+	calls := 0
+	p := setupProvider(t, &fakeIndexer{listLogs: pagedLogs(120, &calls)})
+	for _, c := range []struct {
+		cursor     string
+		rows       int
+		first      int
+		next       string
+		totalCalls int
+	}{
+		{cursor: "", rows: 50, first: 0, next: "50", totalCalls: 1},
+		{cursor: "50", rows: 50, first: 50, next: "100", totalCalls: 2},
+		{cursor: "100", rows: 20, first: 100, next: "", totalCalls: 3},
+	} {
+		logs, next, err := p.GetLogsByTransactionPage(context.Background(), "0xtx", c.cursor, 50)
+		if err != nil {
+			t.Fatalf("cursor %q: %v", c.cursor, err)
+		}
+		if len(logs) != c.rows || logs[0].LogIndex != c.first || next != c.next || calls != c.totalCalls {
+			t.Errorf("cursor %q: %d rows from %d, next %q after %d calls; want %d from %d, next %q after %d",
+				c.cursor, len(logs), logs[0].LogIndex, next, calls, c.rows, c.first, c.next, c.totalCalls)
+		}
+	}
+}
+
+func TestTxScopedPageEndsOnARepeatedCursor(t *testing.T) {
+	p := setupProvider(t, &fakeIndexer{
+		listTransfers: func(*indexerv1.ListTokenTransfersRequest) (*indexerv1.ListTokenTransfersResponse, error) {
+			return &indexerv1.ListTokenTransfersResponse{
+				Transfers: []*indexerv1.TokenTransfer{{LogIndex: 1}},
+				Page:      &indexerv1.PageResponse{NextCursor: "same"},
+			}, nil
+		},
+	})
+	_, next, err := p.GetTransfersByTransactionPage(context.Background(), "0xtx", "same", 50)
+	if err != nil || next != "" {
+		t.Errorf("next %q, err %v; want no next page", next, err)
+	}
+}
+
+// Released indexers return a transaction's whole list for a by_tx_hash read and
+// ignore the page: the client cuts the pages itself, with its own offset cursor.
+func TestTxScopedPageCutsAWholeList(t *testing.T) {
+	calls := 0
+	p := setupProvider(t, &fakeIndexer{
+		listInternal: func(*indexerv1.ListInternalTransactionsRequest) (*indexerv1.ListInternalTransactionsResponse, error) {
+			calls++
+			rows := make([]*indexerv1.InternalTransaction, 120)
+			for i := range rows {
+				rows[i] = &indexerv1.InternalTransaction{TraceAddress: strconv.Itoa(i)}
+			}
+			return &indexerv1.ListInternalTransactionsResponse{InternalTransactions: rows, Page: &indexerv1.PageResponse{}}, nil
+		},
+	})
+	ctx := context.Background()
+	var got []string
+	cursor := ""
+	for range 5 {
+		rows, next, err := p.GetInternalTransactionsByTxPage(ctx, "0xtx", cursor, 50)
+		if err != nil {
+			t.Fatalf("cursor %q: %v", cursor, err)
+		}
+		if len(rows) > 50 {
+			t.Fatalf("cursor %q: %d rows, want at most 50", cursor, len(rows))
+		}
+		for _, r := range rows {
+			got = append(got, r.TraceAddress)
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	if len(got) != 120 || got[0] != "0" || got[119] != "119" || calls != 3 {
+		t.Errorf("read %d rows in %d calls, want 120 in order in 3", len(got), calls)
+	}
+	for _, bad := range []string{"offset:500", "offset:", "bogus"} {
+		if _, _, err := p.GetInternalTransactionsByTxPage(ctx, "0xtx", bad, 50); !errors.Is(err, api.ErrBadCursor) {
+			t.Errorf("cursor %q: err %v, want ErrBadCursor", bad, err)
+		}
+	}
+}
+
+// An offset cursor is refused once the indexer pages by_tx_hash reads, rather
+// than read as an offset into its first page.
+func TestTxScopedOffsetCursorOnAPagingIndexer(t *testing.T) {
+	calls := 0
+	p := setupProvider(t, &fakeIndexer{listLogs: pagedLogs(120, &calls)})
+	if _, _, err := p.GetLogsByTransactionPage(context.Background(), "0xtx", "offset:50", 50); !errors.Is(err, api.ErrBadCursor) {
+		t.Errorf("err %v, want ErrBadCursor", err)
+	}
+}

@@ -24,6 +24,7 @@ package indexerclient
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -116,12 +117,115 @@ func (p *Provider) GetTransactionsPaginatedWithCategories(ctx context.Context, p
 
 // ----- Logs -----
 
-func (p *Provider) GetLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error) {
-	resp, err := p.client.ListLogs(ctx, &indexerv1.ListLogsRequest{ByTxHash: txHash})
-	if err != nil {
-		return nil, err
+// A transaction's logs, token transfers and internal calls are read either one page
+// at a time (the *Page reads behind the JSON list endpoints) or whole (the GetAll*
+// reads behind Flow and the Markdown page), up to maxTxScopedRows rows. Past that a
+// transaction is shown in part. Released indexers answer a by_tx_hash read with the
+// whole list in one response; indexers that page it are followed by their cursor.
+const (
+	txScopedPageSize = 100 // the indexer's usual page cap; it clamps larger requests
+	maxTxScopedRows  = types.MaxTxScopedRows
+)
+
+// collectTxScoped reads pages until the cursor ends or maxTxScopedRows rows are read.
+func collectTxScoped[T any](fetch func(page *indexerv1.PageRequest) ([]T, string, error)) ([]T, error) {
+	var out []T
+	cursor := ""
+	for {
+		rows, next, err := fetch(&indexerv1.PageRequest{PageSize: txScopedPageSize, Cursor: cursor})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+		if next == "" || next == cursor || len(rows) == 0 || len(out) >= maxTxScopedRows {
+			break
+		}
+		cursor = next
 	}
-	return mapLogs(resp.GetLogs()), nil
+	if len(out) > maxTxScopedRows {
+		out = out[:maxTxScopedRows]
+	}
+	return out, nil
+}
+
+// offsetCursorPrefix marks a cursor this client issued: an offset into a list the
+// indexer returned whole. Released indexers answer a by_tx_hash read with the
+// transaction's whole list and ignore the page; indexers that page it return
+// at most PageSize rows and their own cursor, which passes through unchanged.
+const offsetCursorPrefix = "offset:"
+
+// txScopedPageRead reads one page of a transaction's list from either kind of
+// indexer. A cursor that does not advance ends the feed, as in collectTxScoped.
+func txScopedPageRead[T any](cursor string, limit int, fetch func(page *indexerv1.PageRequest) ([]T, string, error)) ([]T, string, error) {
+	if offset, ok := strings.CutPrefix(cursor, offsetCursorPrefix); ok {
+		if offset == "" {
+			return nil, "", api.ErrBadCursor
+		}
+		rows, next, err := fetch(&indexerv1.PageRequest{})
+		if err != nil {
+			return nil, "", err
+		}
+		if next != "" {
+			// The indexer pages these reads now: an offset into its whole list
+			// no longer means anything.
+			return nil, "", api.ErrBadCursor
+		}
+		return pageWhole(rows, offset, limit)
+	}
+	rows, next, err := fetch(&indexerv1.PageRequest{PageSize: int32(limit), Cursor: cursor})
+	if err != nil {
+		return nil, "", err
+	}
+	if len(rows) > limit {
+		if cursor != "" {
+			// An indexer that ignores the page did not issue this cursor.
+			return nil, "", api.ErrBadCursor
+		}
+		return pageWhole(rows, "", limit)
+	}
+	if next == cursor {
+		next = ""
+	}
+	return rows, next, nil
+}
+
+func pageWhole[T any](rows []T, offset string, limit int) ([]T, string, error) {
+	page, next, err := api.PageLocally(rows, offset, limit)
+	if err != nil || next == "" {
+		return page, "", err
+	}
+	return page, offsetCursorPrefix + next, nil
+}
+
+func (p *Provider) GetLogsByTransactionPage(ctx context.Context, txHash, cursor string, limit int) ([]types.Log, string, error) {
+	return txScopedPageRead(cursor, limit, func(page *indexerv1.PageRequest) ([]types.Log, string, error) {
+		resp, err := p.client.ListLogs(ctx, &indexerv1.ListLogsRequest{ByTxHash: txHash, Page: page})
+		return mapLogs(resp.GetLogs()), resp.GetPage().GetNextCursor(), err
+	})
+}
+
+func (p *Provider) GetTransfersByTransactionPage(ctx context.Context, txHash, cursor string, limit int) ([]types.TokenTransfer, string, error) {
+	return txScopedPageRead(cursor, limit, func(page *indexerv1.PageRequest) ([]types.TokenTransfer, string, error) {
+		resp, err := p.client.ListTokenTransfers(ctx, &indexerv1.ListTokenTransfersRequest{ByTxHash: txHash, Page: page})
+		return mapTokenTransfers(resp.GetTransfers()), resp.GetPage().GetNextCursor(), err
+	})
+}
+
+func (p *Provider) GetInternalTransactionsByTxPage(ctx context.Context, txHash, cursor string, limit int) ([]types.InternalTransaction, string, error) {
+	return txScopedPageRead(cursor, limit, func(page *indexerv1.PageRequest) ([]types.InternalTransaction, string, error) {
+		resp, err := p.client.ListInternalTransactions(ctx, &indexerv1.ListInternalTransactionsRequest{ByTxHash: txHash, Page: page})
+		return mapInternalTxs(resp.GetInternalTransactions()), resp.GetPage().GetNextCursor(), err
+	})
+}
+
+func (p *Provider) GetAllLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error) {
+	return collectTxScoped(func(page *indexerv1.PageRequest) ([]types.Log, string, error) {
+		resp, err := p.client.ListLogs(ctx, &indexerv1.ListLogsRequest{ByTxHash: txHash, Page: page})
+		if err != nil {
+			return nil, "", err
+		}
+		return mapLogs(resp.GetLogs()), resp.GetPage().GetNextCursor(), nil
+	})
 }
 
 func (p *Provider) GetLogsByAddress(ctx context.Context, address string, limit int, offset int) ([]types.Log, int64, error) {
@@ -170,12 +274,14 @@ func (p *Provider) GetLogs(ctx context.Context, address *string, topic0 *string,
 
 // ----- Token transfers -----
 
-func (p *Provider) GetTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error) {
-	resp, err := p.client.ListTokenTransfers(ctx, &indexerv1.ListTokenTransfersRequest{ByTxHash: txHash})
-	if err != nil {
-		return nil, err
-	}
-	return mapTokenTransfers(resp.GetTransfers()), nil
+func (p *Provider) GetAllTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error) {
+	return collectTxScoped(func(page *indexerv1.PageRequest) ([]types.TokenTransfer, string, error) {
+		resp, err := p.client.ListTokenTransfers(ctx, &indexerv1.ListTokenTransfersRequest{ByTxHash: txHash, Page: page})
+		if err != nil {
+			return nil, "", err
+		}
+		return mapTokenTransfers(resp.GetTransfers()), resp.GetPage().GetNextCursor(), nil
+	})
 }
 
 func (p *Provider) GetTransfersByAddress(ctx context.Context, address string, limit int, cursor string, beforeBlock *uint64) ([]types.TokenTransfer, string, error) {
@@ -234,14 +340,14 @@ func (p *Provider) GetAllTransfers(ctx context.Context, tokenType string, limit 
 
 // ----- Internal transactions -----
 
-func (p *Provider) GetInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error) {
-	resp, err := p.client.ListInternalTransactions(ctx, &indexerv1.ListInternalTransactionsRequest{
-		ByTxHash: txHash,
+func (p *Provider) GetAllInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error) {
+	return collectTxScoped(func(page *indexerv1.PageRequest) ([]types.InternalTransaction, string, error) {
+		resp, err := p.client.ListInternalTransactions(ctx, &indexerv1.ListInternalTransactionsRequest{ByTxHash: txHash, Page: page})
+		if err != nil {
+			return nil, "", err
+		}
+		return mapInternalTxs(resp.GetInternalTransactions()), resp.GetPage().GetNextCursor(), nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return mapInternalTxs(resp.GetInternalTransactions()), nil
 }
 
 func (p *Provider) GetInternalTransactionsByAddress(ctx context.Context, address string, limit int, offset int) ([]types.InternalTransaction, int64, error) {

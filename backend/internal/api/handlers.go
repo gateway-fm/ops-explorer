@@ -642,12 +642,18 @@ func (s *Server) handleGetTransactionTransfers(w http.ResponseWriter, r *http.Re
 		hash = "0x" + hash
 	}
 
-	transfers, err := s.provider.GetTransfersByTransaction(r.Context(), hash)
+	cursor, limit := TxScopedPageParams(r)
+	transfers, next, err := s.provider.GetTransfersByTransactionPage(r.Context(), hash, cursor, limit)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), TxScopedPageStatus(err))
 		return
 	}
 
+	if transfers == nil {
+		transfers = []types.TokenTransfer{}
+	}
+
+	SetNextCursor(w, next)
 	writeJSON(w, transfers)
 }
 
@@ -657,9 +663,10 @@ func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request
 		hash = "0x" + hash
 	}
 
-	logs, err := s.provider.GetLogsByTransaction(r.Context(), hash)
+	cursor, limit := TxScopedPageParams(r)
+	logs, next, err := s.provider.GetLogsByTransactionPage(r.Context(), hash, cursor, limit)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), TxScopedPageStatus(err))
 		return
 	}
 
@@ -667,6 +674,7 @@ func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request
 		logs = []types.Log{}
 	}
 
+	SetNextCursor(w, next)
 	writeJSON(w, logs)
 }
 
@@ -1261,9 +1269,10 @@ func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.
 		hash = "0x" + hash
 	}
 
-	internalTxs, err := s.provider.GetInternalTransactionsByTx(r.Context(), hash)
+	cursor, limit := TxScopedPageParams(r)
+	internalTxs, next, err := s.provider.GetInternalTransactionsByTxPage(r.Context(), hash, cursor, limit)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), TxScopedPageStatus(err))
 		return
 	}
 
@@ -1271,6 +1280,7 @@ func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.
 		internalTxs = []types.InternalTransaction{}
 	}
 
+	SetNextCursor(w, next)
 	writeJSON(w, internalTxs)
 }
 

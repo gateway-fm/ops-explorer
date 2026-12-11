@@ -30,6 +30,11 @@ The public API is available at `http://localhost:8082` by default.
 | `PUBLIC_API_PORT` | `8082` | Port for the public API server |
 | `RATE_LIMIT` | `100` | Maximum requests per time window |
 | `RATE_LIMIT_WINDOW` | `1m` | Rate limit time window (e.g. `1m`, `30s`, `5m`) |
+| `RATE_LIMIT_TRUSTED_HOPS` | `1` | Proxies in front of the API that append to `X-Forwarded-For`. See [Rate limiting](#rate-limiting) |
+| `NETWORK_NAME` | — | Chain name in the title of the [Markdown pages](../llm-md/). The Compose files pass the same value the frontend gets as `VITE_NETWORK_NAME` |
+| `NETWORK_CURRENCY` | `ETH` | Native currency shown on the Markdown pages and in transaction flow text (`/api/v1/transactions/{hash}/flow`). The Compose files pass the same value the frontend gets as `VITE_NETWORK_CURRENCY` |
+| `EXPLORER_PUBLIC_URL` | — | Public origin used in Markdown page links. When unset, the request's host is used |
+| `MCP_API_KEY_SHA256` | — | SHA-256 hex digests of the API keys the [MCP server](../mcp/) accepts, comma-separated. Unset = `/mcp` is off |
 | `DATABASE_URL` | — | PostgreSQL connection string |
 | `RPC_URL` | — | Ethereum JSON-RPC endpoint |
 
@@ -37,6 +42,21 @@ The public API is available at `http://localhost:8082` by default.
 
 All requests are rate-limited by client IP address using a sliding window algorithm.
 **Default: 100 requests per minute.**
+
+The client IP comes from `X-Forwarded-For`, counted from the right: the API
+trusts `RATE_LIMIT_TRUSTED_HOPS` proxies (default `1`, an ingress such as an
+Envoy/Istio gateway or the frontend's nginx) and uses the address the outermost
+one appended. Entries further left are set by the client and are ignored. Set
+`RATE_LIMIT_TRUSTED_HOPS=0` when clients reach the API directly, with no proxy;
+the limiter then uses the TCP peer address. With too high a value, clients can
+choose their own key; with too low a value, every client shares the proxy's
+bucket.
+
+The limiter cannot tell a proxy from a client. If the API is reachable both
+directly and through a proxy, as in the Docker Compose files (port `8082` is
+published for the browser, and the frontend's nginx forwards the Markdown
+pages), a direct caller can send its own `X-Forwarded-For` and choose its key.
+For a public deployment, expose the API only through the proxy.
 
 | Response header | Description |
 |--------|-------------|
@@ -80,8 +100,13 @@ return blocks before this number).
 | GET | `/api/v1/transactions/{hash}/logs` | Get transaction event logs |
 | GET | `/api/v1/transactions/{hash}/transfers` | Get token transfers in transaction |
 | GET | `/api/v1/transactions/{hash}/internal` | Get internal transactions |
+| GET | `/api/v1/transactions/{hash}/flow` | Get the transaction as ordered plain-language steps |
 
 **Query parameters for list:** `page` (int, default 1), `pageSize` (int, default 25, max 100).
+
+`/logs`, `/transfers` and `/internal` return one page of the transaction's rows: `limit` rows (default 50, max 100), as a JSON array. The `X-Next-Cursor` response header carries the cursor of the next page; pass it back as `cursor`. The header is absent on the last page.
+
+**Transaction flow.** `/flow` returns `summary`, `participants` (one per address, with a contract name or token symbol when known) and `steps` in execution order. Each step has a `kind` (`call`, `create`, `value_transfer`, `token_transfer`, `event`), `from`, `to`, a decoded `method` and `args` when the contract is verified or the function is a standard token one (otherwise the 4-byte selector or event topic), and `text`, the step in plain words. Identical consecutive steps (the same call with the same input, or the same event with the same data) are merged (`repeat`), and at most 250 steps are returned; when `truncated` is set, `totalSteps` counts every call and event before merging. Decoded `string` and `bytes` values are cut at 256 bytes and then end in `…`. The flow is built from the indexer's stored data, with no trace call, from all of the transaction's rows that `/logs`, `/transfers` and `/internal` page through, up to 5,000 of each (when one of them is cut there, `notes` says so and the summary's counts read "at least"). When the transaction's block is pruned from the index, those rows are gone: `notes` says so, and only the transaction itself is shown. Otherwise, internal calls appear only when the indexer ran with tracing on for that block, and each event is placed inside a call made by or for the contract that emitted it. Its exact position is not recorded, so it is estimated from the order of events and calls.
 
 ### Addresses
 

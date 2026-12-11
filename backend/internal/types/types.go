@@ -88,6 +88,10 @@ type Transaction struct {
 	TxCategories          []string          `json:"txCategories,omitempty"`
 	TokenTransferCount    int               `json:"tokenTransferCount,omitempty"`
 	AddressMetadata       map[string]string `json:"addressMetadata,omitempty"`
+	// ServedFromNode is set when the indexer answered from the node because the
+	// transaction's block is pruned from its index. Its logs, token transfers and
+	// internal calls are then not stored and read as empty lists, not as an error.
+	ServedFromNode bool `json:"-"`
 }
 
 type Token struct {
@@ -185,6 +189,17 @@ type Log struct {
 	Removed         bool              `json:"removed"`
 	AddressMetadata map[string]string `json:"addressMetadata,omitempty"`
 }
+
+// MaxTxScopedRows bounds the rows of one kind (logs, token transfers or internal
+// calls) read for a single transaction; past it a transaction is shown in part.
+const MaxTxScopedRows = 5000
+
+// TxScopedPageSize is the default page of a transaction's logs, token transfers
+// or internal calls on the JSON APIs; TxScopedMaxPageSize caps a requested page.
+const (
+	TxScopedPageSize    = 50
+	TxScopedMaxPageSize = 100
+)
 
 type InternalTransaction struct {
 	ID           int64      `json:"id"`
