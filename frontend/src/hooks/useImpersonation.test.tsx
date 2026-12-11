@@ -173,6 +173,39 @@ describe('useImpersonation', () => {
     expect(result.current.location.search).toBe('?org=org-7');
   });
 
+  it('keeps the active session in the URL when Back reaches a page from before View-as', async () => {
+    window.history.replaceState({}, '', '/explorer/blocks?page=3');
+    vi.spyOn(globalThis, 'fetch').mockImplementation((async () =>
+      new Response(JSON.stringify({
+        token: 'TOK-B',
+        expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        target_did: 'did:p:target',
+        org_id: 'org-7',
+      }), { status: 200 })) as unknown as typeof fetch);
+
+    const { result } = renderHook(() => {
+      const session = useImpersonation();
+      return { ...session, location: useLocation(), navigate: useNavigate() };
+    }, { wrapper: routerWrapper });
+
+    act(() => result.current.navigate('/users'));
+    await act(async () => {
+      await result.current.start('did:p:target', 'org-7');
+    });
+    act(() => result.current.navigate('/tx/0xabc?as=TOK-B'));
+    await waitFor(() => expect(result.current.location.pathname).toBe('/tx/0xabc'));
+
+    act(() => window.history.back());
+    await waitFor(() => expect(result.current.location.pathname).toBe('/users'));
+    act(() => window.history.back());
+    await waitFor(() => expect(result.current.location.pathname).toBe('/blocks'));
+
+    expect(result.current.isActive).toBe(true);
+    await waitFor(() => expect(new URLSearchParams(result.current.location.search).get('as')).toBe('TOK-B'));
+    expect(new URLSearchParams(result.current.location.search).get('page')).toBe('3');
+    expect(new URLSearchParams(window.location.search).get('as')).toBe('TOK-B');
+  });
+
   it('starts a session and exposes target DID + org + token', async () => {
     const fetchSpy = vi.fn(async () =>
       new Response(

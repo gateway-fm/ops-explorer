@@ -229,9 +229,11 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const reconcileHistoryToken = () => {
       const historyToken = readTokenFromURL();
-      // Going back can revisit an entry from a stopped session. Keep the
-      // current session authoritative after mount.
-      if (historyToken && historyToken !== sessionTokenRef.current) {
+      // Keep the current session authoritative after mount. Going back can
+      // revisit an entry from a stopped session (drop its stale token) or an
+      // entry from before View-as started while the session is still active
+      // (add the token, so a reload keeps the session).
+      if (historyToken !== sessionTokenRef.current) {
         writeTokenToURL(sessionTokenRef.current);
       }
     };
