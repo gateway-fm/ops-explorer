@@ -40,6 +40,8 @@ export interface ImpersonationContextValue {
   orgID: string | null;
   expiresAt: Date | null;
   isActive: boolean;
+  /** Initial URL token has yet to be installed in the current session. */
+  restoring: boolean;
   /** Last error message thrown by start/stop; null if none. */
   error: string | null;
   /**
@@ -93,9 +95,21 @@ function writeTokenToURL(token: string | null) {
  * fetch wrapper that needs the header.
  */
 export function ImpersonationProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<ImpersonationSession | null>(null);
+  const [state, setSession] = useState<ImpersonationSession | 'restoring' | null>(
+    () => readTokenFromURL() ? 'restoring' : null
+  );
+  const restoring = state === 'restoring';
+  const session = restoring ? null : state;
   const [error, setError] = useState<string | null>(null);
   const expiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sessionTokenRef = useRef<string | null>(null);
+  const restoreRequestRef = useRef<AbortController | null>(null);
+
+  const clearSession = useCallback(() => {
+    sessionTokenRef.current = null;
+    setSession(null);
+    writeTokenToURL(null);
+  }, []);
 
   const clearExpiryTimer = useCallback(() => {
     if (expiryTimerRef.current) {
@@ -106,7 +120,10 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
 
   const internalStop = useCallback(
     async (token: string | null, opts: { silent?: boolean } = {}) => {
+      if (sessionTokenRef.current !== token) return;
       clearExpiryTimer();
+      restoreRequestRef.current?.abort();
+      clearSession();
       if (token) {
         try {
           await fetch(STOP_ENDPOINT(token), { method: 'DELETE', credentials: 'include' });
@@ -118,10 +135,8 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
           }
         }
       }
-      setSession(null);
-      writeTokenToURL(null);
     },
-    [clearExpiryTimer]
+    [clearExpiryTimer, clearSession]
   );
 
   const stop = useCallback(async () => {
@@ -131,7 +146,7 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
 
   const start = useCallback(
     async (targetDID: string, orgID: string) => {
-      if (session) {
+      if (sessionTokenRef.current) {
         const msg = 'Already viewing as another user — stop the current view-as session first.';
         setError(msg);
         throw new Error(msg);
@@ -183,10 +198,12 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
         orgID: data.org_id,
         expiresAt: new Date(data.expires_at),
       };
+      restoreRequestRef.current?.abort();
+      sessionTokenRef.current = next.token;
       setSession(next);
       writeTokenToURL(next.token);
     },
-    [session]
+    []
   );
 
   // Schedule an auto-stop when the token TTL passes. Re-runs on every
@@ -209,37 +226,50 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
     return clearExpiryTimer;
   }, [session, internalStop, clearExpiryTimer]);
 
-  // On first mount, restore from ?as=<token>. We do a probe DELETE-style
-  // request — instead, we just trust the URL token and let the next API
-  // call surface the 401 if the BFF has discarded it. That keeps cold-mount
-  // fast and avoids a wasted round-trip in the happy path; a stale token
-  // self-cleans on its first real use.
+  useEffect(() => {
+    const reconcileHistoryToken = () => {
+      const historyToken = readTokenFromURL();
+      // Keep the current session authoritative after mount. Going back can
+      // revisit an entry from a stopped session (drop its stale token) or an
+      // entry from before View-as started while the session is still active
+      // (add the token, so a reload keeps the session).
+      if (historyToken !== sessionTokenRef.current) {
+        writeTokenToURL(sessionTokenRef.current);
+      }
+    };
+    window.addEventListener('popstate', reconcileHistoryToken);
+    return () => window.removeEventListener('popstate', reconcileHistoryToken);
+  }, []);
+
+  // Restore from the opening URL only. Requests can use the token while the
+  // best-effort metadata lookup fills in the banner and expiry information.
   useEffect(() => {
     const tok = readTokenFromURL();
-    if (!tok) return;
-    // We don't know the targetDID yet — the BFF response on next API call
-    // doesn't carry it back. We display a generic label until the user
-    // either acts or refreshes via a navigation that fetches /api/impersonation
-    // session info. For now, render with a placeholder DID; the banner UI
-    // copes with that.
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- restoring session from URL on mount
+    if (!tok) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the URL may have changed before this effect ran
+      setSession(null);
+      return;
+    }
+    sessionTokenRef.current = tok;
     setSession({
       token: tok,
       targetDID: '',
       orgID: '',
       expiresAt: new Date(Date.now() + 60 * 60 * 1000), // optimistic upper bound
     });
-    // Best-effort: ping the BFF to load the real session metadata. The
-    // endpoint is optional; if it doesn't exist we keep the placeholder and
-    // let the next real request surface a 401 to clear state.
+    const controller = new AbortController();
+    restoreRequestRef.current = controller;
     void (async () => {
       try {
         const resp = await fetch(`/api/impersonation/${encodeURIComponent(tok)}`, {
           method: 'GET',
           credentials: 'include',
+          signal: controller.signal,
         });
+        if (controller.signal.aborted) return;
         if (resp.ok) {
           const data = (await resp.json()) as { target_did: string; org_id: string; expires_at: string };
+          if (controller.signal.aborted) return;
           setSession({
             token: tok,
             targetDID: data.target_did,
@@ -247,17 +277,15 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
             expiresAt: new Date(data.expires_at),
           });
         } else if (resp.status === 401 || resp.status === 404) {
-          setSession(null);
-          writeTokenToURL(null);
+          clearSession();
         }
       } catch {
         // network blip — leave the placeholder so the user isn't kicked
         // out of view-as on a transient error.
       }
     })();
-    // We only want this to run on the very first mount; an empty dep array
-    // is correct here.
-  }, []);
+    return () => controller.abort();
+  }, [clearSession]);
 
   const value = useMemo<ImpersonationContextValue>(
     () => ({
@@ -267,11 +295,12 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
       orgID: session?.orgID ?? null,
       expiresAt: session?.expiresAt ?? null,
       isActive: session !== null,
+      restoring,
       error,
       start,
       stop,
     }),
-    [session, error, start, stop]
+    [session, restoring, error, start, stop]
   );
 
   return <ImpersonationContext.Provider value={value}>{children}</ImpersonationContext.Provider>;
