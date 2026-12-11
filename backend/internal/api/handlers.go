@@ -27,12 +27,14 @@ const sourcifyAPIBase = "https://sourcify.dev/server"
 
 const defaultLimit = 25
 
-// Privacy-mode budgets for GET /api/stats. The proxy and RPC calls run
-// concurrently, so the worst case is statsProxyTimeout.
-const (
-	statsProxyTimeout = 750 * time.Millisecond
-	statsRPCTimeout   = 200 * time.Millisecond
-)
+// statsTimeout caps the privacy proxy and node calls of GET /api/stats in
+// privacy mode. It is a safety net against a hung call, not a performance
+// target: slow but working calls are waited for, so large chains on modest
+// hardware still show their numbers, and the stats card loads on its own, so
+// nothing else on the page waits for it. The two calls run concurrently under
+// the same cap. It must stay above the privacy proxy's own stats cap (5 s).
+// A variable only so tests can shorten it.
+var statsTimeout = 6 * time.Second
 
 // publicChainFacts is the result of publicChainFactsFromRPC.
 type publicChainFacts struct {
@@ -53,13 +55,12 @@ func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 	if privacyEnabled {
 		w.Header().Set("Cache-Control", "private, no-store")
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, statsProxyTimeout)
+		ctx, cancel = context.WithTimeout(ctx, statsTimeout)
 		defer cancel()
 		if s.rpc != nil {
 			rpcFacts = make(chan publicChainFacts, 1)
+			rpcCtx := ctx
 			go func() {
-				rpcCtx, cancel := context.WithTimeout(r.Context(), statsRPCTimeout)
-				defer cancel()
 				total, avg, ok := publicChainFactsFromRPC(rpcCtx, s.rpc)
 				rpcFacts <- publicChainFacts{totalBlocks: total, avgBlockTime: avg, ok: ok}
 			}()
