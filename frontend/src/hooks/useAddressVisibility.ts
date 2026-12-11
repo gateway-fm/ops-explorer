@@ -3,8 +3,6 @@ import { api } from '../lib/api';
 import { disclosureQueryOptions, isDisclosureReady } from '../lib/disclosureQuery';
 import { useAuth } from '../lib/auth';
 import { useImpersonation } from './useImpersonation';
-import { useSearchParams } from 'react-router-dom';
-import { viewAsTokenFromParams } from '../lib/viewAs';
 
 /**
  * Hook to get all viewable addresses for the authenticated user.
@@ -12,9 +10,8 @@ import { viewAsTokenFromParams } from '../lib/viewAs';
  */
 export function useViewableAddresses() {
   const { isAuthenticated, isLoading: authLoading, auth } = useAuth();
-  const { isActive, token } = useImpersonation();
-  const [searchParams] = useSearchParams();
-  const enabled = !authLoading && isAuthenticated && !isActive && viewAsTokenFromParams(searchParams) === null;
+  const { isActive, restoring, token } = useImpersonation();
+  const enabled = !authLoading && isAuthenticated && !isActive && !restoring;
 
   const query = useQuery({
     ...disclosureQueryOptions,

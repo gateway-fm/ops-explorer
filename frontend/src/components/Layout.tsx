@@ -58,13 +58,10 @@ export function Layout() {
   // They run on EVERY page, so they must not fire in privacy mode where the
   // backend 404s /price and /gas.
   // RD-1063 (M1): gate behind the gasTracker feature flag (VITE_PRIVACY_MODE).
-  // RD-1082: ALSO gate on the backend-derived privacy signal (`privacyEnabled`,
-  // from /api/stats). The build-time flag lives in deploy env, not in code, so
-  // a privacy deployment that forgot to set VITE_PRIVACY_MODE would otherwise
-  // storm both endpoints with 404s. The backend always reports privacyEnabled,
-  // so this gate holds regardless of the flag. (404s aren't retried — App.tsx
-  // shouldRetryQuery — and the query is disabled once /stats resolves, so the
-  // worst case is a single request during the brief pre-stats window.)
+  // RD-1082: also gate on the backend privacy flag from /api/auth/status
+  // (/api/stats on older backends). This protects privacy deployments where
+  // VITE_PRIVACY_MODE is unset. The queries stop once privacy mode is known,
+  // and shouldRetryQuery skips retries on 404s before the flag arrives.
   useQuery({
     queryKey: ['ethPrice'],
     queryFn: api.getPrice,

@@ -179,7 +179,7 @@ function AuthButton() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // loginEnabled keeps Sign In reachable when /stats is slow or failing.
+  // /api/auth/status reports login availability independently of the stats query.
   if (!privacyEnabled && !loginEnabled) return null;
 
   if (isAuthenticated) {
