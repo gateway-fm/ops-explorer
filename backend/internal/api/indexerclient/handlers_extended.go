@@ -158,9 +158,17 @@ const offsetCursorPrefix = "offset:"
 // indexer. A cursor that does not advance ends the feed, as in collectTxScoped.
 func txScopedPageRead[T any](cursor string, limit int, fetch func(page *indexerv1.PageRequest) ([]T, string, error)) ([]T, string, error) {
 	if offset, ok := strings.CutPrefix(cursor, offsetCursorPrefix); ok {
-		rows, _, err := fetch(&indexerv1.PageRequest{})
+		if offset == "" {
+			return nil, "", api.ErrBadCursor
+		}
+		rows, next, err := fetch(&indexerv1.PageRequest{})
 		if err != nil {
 			return nil, "", err
+		}
+		if next != "" {
+			// The indexer pages these reads now: an offset into its whole list
+			// no longer means anything.
+			return nil, "", api.ErrBadCursor
 		}
 		return pageWhole(rows, offset, limit)
 	}
@@ -169,6 +177,10 @@ func txScopedPageRead[T any](cursor string, limit int, fetch func(page *indexerv
 		return nil, "", err
 	}
 	if len(rows) > limit {
+		if cursor != "" {
+			// An indexer that ignores the page did not issue this cursor.
+			return nil, "", api.ErrBadCursor
+		}
 		return pageWhole(rows, "", limit)
 	}
 	if next == cursor {

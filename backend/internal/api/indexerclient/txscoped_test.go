@@ -206,7 +206,19 @@ func TestTxScopedPageCutsAWholeList(t *testing.T) {
 	if len(got) != 120 || got[0] != "0" || got[119] != "119" || calls != 3 {
 		t.Errorf("read %d rows in %d calls, want 120 in order in 3", len(got), calls)
 	}
-	if _, _, err := p.GetInternalTransactionsByTxPage(ctx, "0xtx", "offset:500", 50); !errors.Is(err, api.ErrBadCursor) {
-		t.Errorf("offset past the list: err %v, want ErrBadCursor", err)
+	for _, bad := range []string{"offset:500", "offset:", "bogus"} {
+		if _, _, err := p.GetInternalTransactionsByTxPage(ctx, "0xtx", bad, 50); !errors.Is(err, api.ErrBadCursor) {
+			t.Errorf("cursor %q: err %v, want ErrBadCursor", bad, err)
+		}
+	}
+}
+
+// An offset cursor is refused once the indexer pages by_tx_hash reads, rather
+// than read as an offset into its first page.
+func TestTxScopedOffsetCursorOnAPagingIndexer(t *testing.T) {
+	calls := 0
+	p := setupProvider(t, &fakeIndexer{listLogs: pagedLogs(120, &calls)})
+	if _, _, err := p.GetLogsByTransactionPage(context.Background(), "0xtx", "offset:50", 50); !errors.Is(err, api.ErrBadCursor) {
+		t.Errorf("err %v, want ErrBadCursor", err)
 	}
 }
