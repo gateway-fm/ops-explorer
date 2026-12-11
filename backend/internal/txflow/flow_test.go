@@ -338,13 +338,13 @@ func (f *fakeSource) GetTransaction(_ context.Context, hash string) (*types.Tran
 	}
 	return &f.in.Tx, nil
 }
-func (f *fakeSource) GetInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
+func (f *fakeSource) GetAllInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
 	return f.in.Internal, f.internalErr
 }
-func (f *fakeSource) GetLogsByTransaction(context.Context, string) ([]types.Log, error) {
+func (f *fakeSource) GetAllLogsByTransaction(context.Context, string) ([]types.Log, error) {
 	return f.in.Logs, f.logsErr
 }
-func (f *fakeSource) GetTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
+func (f *fakeSource) GetAllTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
 	return f.in.Transfers, nil
 }
 func (f *fakeSource) GetContract(_ context.Context, a string) (*types.Contract, error) {

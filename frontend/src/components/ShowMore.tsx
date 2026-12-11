@@ -1,13 +1,11 @@
-// Long transaction lists (token transfers, logs, internal calls) are drawn a page at a
-// time, so a transaction with thousands of rows does not mount thousands of rows, or
-// start a lookup for each, until the reader asks for them.
-export const ROWS_PER_PAGE = 50;
-
-export function ShowMore({ shown, total, onMore, testId }: { shown: number; total: number; onMore: () => void; testId: string }) {
-  if (shown >= total) return null;
+// A transaction's token transfers, logs and internal calls are fetched a page at a
+// time: a transaction with thousands of rows costs one page until the reader asks
+// for more.
+export function ShowMore({ hasMore, loading, onMore, testId }: { hasMore: boolean; loading: boolean; onMore: () => void; testId: string }) {
+  if (!hasMore) return null;
   return (
-    <button type="button" className="btn-secondary self-start text-sm" onClick={onMore} data-testid={testId}>
-      Show {Math.min(ROWS_PER_PAGE, total - shown)} more ({total - shown} not shown)
+    <button type="button" className="btn-secondary self-start text-sm" onClick={onMore} disabled={loading} data-testid={testId}>
+      {loading ? 'Loading…' : 'Show more'}
     </button>
   );
 }

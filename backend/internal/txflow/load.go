@@ -16,9 +16,9 @@ import (
 // Source is the read-only data Load needs. api.DataProvider satisfies it.
 type Source interface {
 	GetTransaction(ctx context.Context, hash string) (*types.Transaction, error)
-	GetInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error)
-	GetLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error)
-	GetTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error)
+	GetAllInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error)
+	GetAllLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error)
+	GetAllTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error)
 	GetContract(ctx context.Context, address string) (*types.Contract, error)
 	GetToken(ctx context.Context, address string) (*types.Token, error)
 }
@@ -55,7 +55,7 @@ func Load(ctx context.Context, src Source, hash string, opts Options) (*Flow, er
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		var e error
-		in.Internal, e = src.GetInternalTransactionsByTx(gctx, tx.Hash)
+		in.Internal, e = src.GetAllInternalTransactionsByTx(gctx, tx.Hash)
 		if e != nil && gctx.Err() == nil {
 			// Degrade to events and transfers, but leave the operator a trace of why.
 			// P-3: no transaction hash, and no address or hash left in the error
@@ -74,12 +74,12 @@ func Load(ctx context.Context, src Source, hash string, opts Options) (*Flow, er
 	})
 	g.Go(func() error {
 		var e error
-		in.Logs, e = src.GetLogsByTransaction(gctx, tx.Hash)
+		in.Logs, e = src.GetAllLogsByTransaction(gctx, tx.Hash)
 		return e
 	})
 	g.Go(func() error {
 		var e error
-		in.Transfers, e = src.GetTransfersByTransaction(gctx, tx.Hash)
+		in.Transfers, e = src.GetAllTransfersByTransaction(gctx, tx.Hash)
 		return e
 	})
 	if err := g.Wait(); err != nil {

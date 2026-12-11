@@ -19,13 +19,13 @@ type flowProvider struct {
 func (p *flowProvider) GetTransaction(context.Context, string) (*types.Transaction, error) {
 	return p.tx, nil
 }
-func (p *flowProvider) GetInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
+func (p *flowProvider) GetAllInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
 	return nil, nil
 }
-func (p *flowProvider) GetLogsByTransaction(context.Context, string) ([]types.Log, error) {
+func (p *flowProvider) GetAllLogsByTransaction(context.Context, string) ([]types.Log, error) {
 	return nil, nil
 }
-func (p *flowProvider) GetTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
+func (p *flowProvider) GetAllTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
 	return nil, nil
 }
 func (p *flowProvider) GetContract(context.Context, string) (*types.Contract, error) { return nil, nil }

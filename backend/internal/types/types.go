@@ -194,6 +194,13 @@ type Log struct {
 // calls) read for a single transaction; past it a transaction is shown in part.
 const MaxTxScopedRows = 5000
 
+// TxScopedPageSize is the default page of a transaction's logs, token transfers
+// or internal calls on the JSON APIs; TxScopedMaxPageSize caps a requested page.
+const (
+	TxScopedPageSize    = 50
+	TxScopedMaxPageSize = 100
+)
+
 type InternalTransaction struct {
 	ID           int64      `json:"id"`
 	TxHash       string     `json:"txHash"`

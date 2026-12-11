@@ -132,9 +132,11 @@ const endpointGroups: EndpointGroup[] = [
       {
         method: 'GET',
         path: '/api/v1/transactions/{hash}/logs',
-        description: 'Get event logs emitted by a transaction.',
+        description: 'Get event logs emitted by a transaction, one page at a time.',
         params: [
           { name: 'hash', type: 'string', required: true, description: 'Transaction hash, 0x-prefixed (path parameter).' },
+          { name: 'limit', type: 'integer', required: false, description: 'Rows per page. Default 50, max 100.' },
+          { name: 'cursor', type: 'string', required: false, description: 'The X-Next-Cursor response header of the previous page. The header is absent on the last page.' },
         ],
         exampleResponse: {
           logs: [
@@ -145,9 +147,11 @@ const endpointGroups: EndpointGroup[] = [
       {
         method: 'GET',
         path: '/api/v1/transactions/{hash}/transfers',
-        description: 'Get token transfers within a transaction.',
+        description: 'Get token transfers within a transaction, one page at a time.',
         params: [
           { name: 'hash', type: 'string', required: true, description: 'Transaction hash, 0x-prefixed (path parameter).' },
+          { name: 'limit', type: 'integer', required: false, description: 'Rows per page. Default 50, max 100.' },
+          { name: 'cursor', type: 'string', required: false, description: 'The X-Next-Cursor response header of the previous page. The header is absent on the last page.' },
         ],
         exampleResponse: {
           transfers: [
@@ -158,9 +162,11 @@ const endpointGroups: EndpointGroup[] = [
       {
         method: 'GET',
         path: '/api/v1/transactions/{hash}/internal',
-        description: 'Get internal transactions (traces) for a transaction.',
+        description: 'Get internal transactions (traces) for a transaction, one page at a time.',
         params: [
           { name: 'hash', type: 'string', required: true, description: 'Transaction hash, 0x-prefixed (path parameter).' },
+          { name: 'limit', type: 'integer', required: false, description: 'Rows per page. Default 50, max 100.' },
+          { name: 'cursor', type: 'string', required: false, description: 'The X-Next-Cursor response header of the previous page. The header is absent on the last page.' },
         ],
         exampleResponse: {
           internalTransactions: [

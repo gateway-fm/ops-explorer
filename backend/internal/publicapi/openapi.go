@@ -54,18 +54,24 @@ func buildPaths() map[string]any {
 			}, ref("Transaction")),
 		},
 		"/transactions/{hash}/logs": map[string]any{
-			"get": endpoint("Get transaction logs", "Returns event logs for a transaction.", []param{
+			"get": endpoint("Get transaction logs", "Returns event logs for a transaction, one page at a time. The X-Next-Cursor response header carries the cursor of the next page and is absent on the last page.", []param{
 				pathParam("hash", "string", "Transaction hash"),
+				queryParam("limit", "integer", "Rows per page (default 50, max 100)", false),
+				queryParam("cursor", "string", "The X-Next-Cursor response header of the previous page", false),
 			}, arrayOf(ref("Log"))),
 		},
 		"/transactions/{hash}/transfers": map[string]any{
-			"get": endpoint("Get transaction transfers", "Returns token transfers in a transaction.", []param{
+			"get": endpoint("Get transaction transfers", "Returns token transfers in a transaction, one page at a time. The X-Next-Cursor response header carries the cursor of the next page and is absent on the last page.", []param{
 				pathParam("hash", "string", "Transaction hash"),
+				queryParam("limit", "integer", "Rows per page (default 50, max 100)", false),
+				queryParam("cursor", "string", "The X-Next-Cursor response header of the previous page", false),
 			}, arrayOf(ref("TokenTransfer"))),
 		},
 		"/transactions/{hash}/internal": map[string]any{
-			"get": endpoint("Get internal transactions", "Returns internal transactions for a transaction.", []param{
+			"get": endpoint("Get internal transactions", "Returns internal transactions for a transaction, one page at a time. The X-Next-Cursor response header carries the cursor of the next page and is absent on the last page.", []param{
 				pathParam("hash", "string", "Transaction hash"),
+				queryParam("limit", "integer", "Rows per page (default 50, max 100)", false),
+				queryParam("cursor", "string", "The X-Next-Cursor response header of the previous page", false),
 			}, arrayOf(ref("InternalTransaction"))),
 		},
 		"/transactions/{hash}/flow": map[string]any{

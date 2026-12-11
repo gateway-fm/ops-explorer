@@ -503,9 +503,15 @@ func (s *Server) mdTransaction(ctx context.Context, d *mdDoc, id string, _ url.V
 		deposit   *types.OPDeposit
 	)
 	g, gctx := errgroup.WithContext(ctx)
-	g.Go(func() (err error) { transfers, err = s.provider.GetTransfersByTransaction(gctx, tx.Hash); return err })
-	g.Go(func() (err error) { internal, err = s.provider.GetInternalTransactionsByTx(gctx, tx.Hash); return err })
-	g.Go(func() (err error) { logs, err = s.provider.GetLogsByTransaction(gctx, tx.Hash); return err })
+	g.Go(func() (err error) {
+		transfers, err = s.provider.GetAllTransfersByTransaction(gctx, tx.Hash)
+		return err
+	})
+	g.Go(func() (err error) {
+		internal, err = s.provider.GetAllInternalTransactionsByTx(gctx, tx.Hash)
+		return err
+	})
+	g.Go(func() (err error) { logs, err = s.provider.GetAllLogsByTransaction(gctx, tx.Hash); return err })
 	if tx.TxType == types.TxTypeDeposit {
 		g.Go(func() error {
 			// Same as the JSON API: deposit details are optional extras.
@@ -619,9 +625,18 @@ func (s *Server) mdTransaction(ctx context.Context, d *mdDoc, id string, _ url.V
 	return nil
 }
 
+// mdTxListCount is the size of a transaction list read with a GetAll* read: one
+// that reached types.MaxTxScopedRows was cut there, so its count is a lower bound.
+func mdTxListCount(n int) string {
+	if n >= types.MaxTxScopedRows {
+		return fmt.Sprintf("%d or more", types.MaxTxScopedRows)
+	}
+	return strconv.Itoa(n)
+}
+
 // mdTxLists writes a transaction's token transfers, internal transactions and logs.
 func (s *Server) mdTxLists(d *mdDoc, transfers []types.TokenTransfer, internal []types.InternalTransaction, logs []types.Log, meta map[string]*types.Token) {
-	d.h2(fmt.Sprintf("Token transfers (%d)", len(transfers)))
+	d.h2("Token transfers (" + mdTxListCount(len(transfers)) + ")")
 	if len(transfers) > 0 {
 		shown := transfers
 		if len(shown) > mdMaxTxRows {
@@ -629,13 +644,13 @@ func (s *Server) mdTxLists(d *mdDoc, transfers []types.TokenTransfer, internal [
 		}
 		s.transfersTable(d, shown, meta, false)
 		if len(shown) < len(transfers) {
-			d.para(fmt.Sprintf("Showing the first %d of %d token transfers.", len(shown), len(transfers)))
+			d.para(fmt.Sprintf("Showing the first %d of %s token transfers.", len(shown), mdTxListCount(len(transfers))))
 		}
 	} else {
 		d.para("None.")
 	}
 
-	d.h2(fmt.Sprintf("Internal transactions (%d)", len(internal)))
+	d.h2("Internal transactions (" + mdTxListCount(len(internal)) + ")")
 	if len(internal) > 0 {
 		shown := internal
 		if len(shown) > mdMaxTxRows {
@@ -650,19 +665,19 @@ func (s *Server) mdTxLists(d *mdDoc, transfers []types.TokenTransfer, internal [
 		}
 		d.table([]string{"Type", "From", "To", "Value", "Error"}, rows)
 		if len(shown) < len(internal) {
-			d.para(fmt.Sprintf("Showing the first %d of %d internal transactions.", len(shown), len(internal)))
+			d.para(fmt.Sprintf("Showing the first %d of %s internal transactions.", len(shown), mdTxListCount(len(internal))))
 		}
 	} else {
 		d.para("None.")
 	}
 
-	d.h2(fmt.Sprintf("Logs (%d)", len(logs)))
+	d.h2("Logs (" + mdTxListCount(len(logs)) + ")")
 	if len(logs) == 0 {
 		d.para("None.")
 	}
 	for i, l := range logs {
 		if i == mdMaxLogs {
-			d.para(fmt.Sprintf("Showing the first %d of %d logs.", mdMaxLogs, len(logs)))
+			d.para(fmt.Sprintf("Showing the first %d of %s logs.", mdMaxLogs, mdTxListCount(len(logs))))
 			break
 		}
 		d.line(fmt.Sprintf("### Log %d", l.LogIndex))

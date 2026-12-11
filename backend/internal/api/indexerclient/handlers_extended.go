@@ -116,9 +116,10 @@ func (p *Provider) GetTransactionsPaginatedWithCategories(ctx context.Context, p
 
 // ----- Logs -----
 
-// Transaction-scoped reads (a transaction's logs, token transfers and internal calls)
-// follow the indexer's cursor, which otherwise stops at its default page of 25 rows,
-// up to maxTxScopedRows. Past that a transaction is shown in part.
+// A transaction's logs, token transfers and internal calls are read either one page
+// at a time (the *Page reads behind the JSON list endpoints) or whole (the GetAll*
+// reads behind Flow and the Markdown page), which follow the indexer's cursor up to
+// maxTxScopedRows rows. Past that a transaction is shown in part.
 const (
 	txScopedPageSize = 100 // the indexer's usual page cap; it clamps larger requests
 	maxTxScopedRows  = types.MaxTxScopedRows
@@ -145,7 +146,38 @@ func collectTxScoped[T any](fetch func(page *indexerv1.PageRequest) ([]T, string
 	return out, nil
 }
 
-func (p *Provider) GetLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error) {
+// pageOf returns one page and its next cursor; a cursor that does not advance
+// ends the feed, as in collectTxScoped.
+func pageOf[T any](rows []T, cursor, next string, err error) ([]T, string, error) {
+	if err != nil {
+		return nil, "", err
+	}
+	if next == cursor {
+		next = ""
+	}
+	return rows, next, nil
+}
+
+func txScopedPage(cursor string, limit int) *indexerv1.PageRequest {
+	return &indexerv1.PageRequest{PageSize: int32(limit), Cursor: cursor}
+}
+
+func (p *Provider) GetLogsByTransactionPage(ctx context.Context, txHash, cursor string, limit int) ([]types.Log, string, error) {
+	resp, err := p.client.ListLogs(ctx, &indexerv1.ListLogsRequest{ByTxHash: txHash, Page: txScopedPage(cursor, limit)})
+	return pageOf(mapLogs(resp.GetLogs()), cursor, resp.GetPage().GetNextCursor(), err)
+}
+
+func (p *Provider) GetTransfersByTransactionPage(ctx context.Context, txHash, cursor string, limit int) ([]types.TokenTransfer, string, error) {
+	resp, err := p.client.ListTokenTransfers(ctx, &indexerv1.ListTokenTransfersRequest{ByTxHash: txHash, Page: txScopedPage(cursor, limit)})
+	return pageOf(mapTokenTransfers(resp.GetTransfers()), cursor, resp.GetPage().GetNextCursor(), err)
+}
+
+func (p *Provider) GetInternalTransactionsByTxPage(ctx context.Context, txHash, cursor string, limit int) ([]types.InternalTransaction, string, error) {
+	resp, err := p.client.ListInternalTransactions(ctx, &indexerv1.ListInternalTransactionsRequest{ByTxHash: txHash, Page: txScopedPage(cursor, limit)})
+	return pageOf(mapInternalTxs(resp.GetInternalTransactions()), cursor, resp.GetPage().GetNextCursor(), err)
+}
+
+func (p *Provider) GetAllLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error) {
 	return collectTxScoped(func(page *indexerv1.PageRequest) ([]types.Log, string, error) {
 		resp, err := p.client.ListLogs(ctx, &indexerv1.ListLogsRequest{ByTxHash: txHash, Page: page})
 		if err != nil {
@@ -201,7 +233,7 @@ func (p *Provider) GetLogs(ctx context.Context, address *string, topic0 *string,
 
 // ----- Token transfers -----
 
-func (p *Provider) GetTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error) {
+func (p *Provider) GetAllTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error) {
 	return collectTxScoped(func(page *indexerv1.PageRequest) ([]types.TokenTransfer, string, error) {
 		resp, err := p.client.ListTokenTransfers(ctx, &indexerv1.ListTokenTransfersRequest{ByTxHash: txHash, Page: page})
 		if err != nil {
@@ -267,7 +299,7 @@ func (p *Provider) GetAllTransfers(ctx context.Context, tokenType string, limit 
 
 // ----- Internal transactions -----
 
-func (p *Provider) GetInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error) {
+func (p *Provider) GetAllInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error) {
 	return collectTxScoped(func(page *indexerv1.PageRequest) ([]types.InternalTransaction, string, error) {
 		resp, err := p.client.ListInternalTransactions(ctx, &indexerv1.ListInternalTransactionsRequest{ByTxHash: txHash, Page: page})
 		if err != nil {

@@ -53,6 +53,7 @@ func (s *Server) setupRoutes() {
 		AllowOriginFunc: func(origin string) bool { return true },
 		AllowedMethods:  []string{"GET", "OPTIONS"},
 		AllowedHeaders:  []string{"Accept", "Content-Type"},
+		ExposedHeaders:  []string{api.NextCursorHeader},
 	}
 	c := cors.New(corsOpts)
 	s.router.Use(c.Handler)

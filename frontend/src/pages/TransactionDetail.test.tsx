@@ -17,12 +17,27 @@ describe('TransactionDetail', () => {
     return renderWithProviders(<TransactionDetail />, { path: '/tx/:hash', initialEntries: [`/tx/${h}`] });
   }
 
-  function txEndpoints(over: { logs?: unknown[]; internal?: unknown[]; transfers?: unknown[]; onFlow?: () => void } = {}) {
+  // Serves rows 50 at a time, the way the API pages a transaction's lists, and
+  // records the cursor of each request.
+  function paged(rows: unknown[], cursors?: (string | null)[]) {
+    return ({ request }: { request: Request }) => {
+      const cursor = new URL(request.url).searchParams.get('cursor');
+      cursors?.push(cursor);
+      const start = cursor ? Number(cursor) : 0;
+      const end = Math.min(start + 50, rows.length);
+      const headers: Record<string, string> = end < rows.length ? { 'X-Next-Cursor': String(end) } : {};
+      return HttpResponse.json(rows.slice(start, end), { headers });
+    };
+  }
+
+  type Cursors = { transfers: (string | null)[]; logs: (string | null)[]; internal: (string | null)[] };
+
+  function txEndpoints(over: { logs?: unknown[]; internal?: unknown[]; transfers?: unknown[]; onFlow?: () => void; cursors?: Cursors } = {}) {
     return [
       http.get(`${API}/transactions/${hash}`, () => HttpResponse.json(makeTx(1, { hash }))),
-      http.get(`${API}/transactions/${hash}/transfers`, () => HttpResponse.json(over.transfers ?? [])),
-      http.get(`${API}/transactions/${hash}/logs`, () => HttpResponse.json(over.logs ?? [])),
-      http.get(`${API}/transactions/${hash}/internal`, () => HttpResponse.json(over.internal ?? [])),
+      http.get(`${API}/transactions/${hash}/transfers`, paged(over.transfers ?? [], over.cursors?.transfers)),
+      http.get(`${API}/transactions/${hash}/logs`, paged(over.logs ?? [], over.cursors?.logs)),
+      http.get(`${API}/transactions/${hash}/internal`, paged(over.internal ?? [], over.cursors?.internal)),
       http.get(`${API}/transactions/${hash}/flow`, () => {
         over.onFlow?.();
         return HttpResponse.json({
@@ -83,6 +98,25 @@ describe('TransactionDetail', () => {
     await waitFor(() => expect(screen.getAllByTestId('trace-row').length).toBeGreaterThan(0));
   });
 
+  it('reads one page of each list on load, however long the lists are', async () => {
+    const cursors: Cursors = { transfers: [], logs: [], internal: [] };
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => ({
+      id: i, txHash: hash, logIndex: i, blockNumber: 1, traceAddress: String(i), tokenAddress: '0x' + '3'.repeat(40),
+      address: '0x' + '3'.repeat(40), topic0: null, topic1: null, topic2: null, topic3: null, data: '0x',
+      from: '0x' + '1'.repeat(40), to: '0x' + '2'.repeat(40), value: '0', callType: 'call', tokenType: 'ERC20',
+    }));
+    server.use(
+      ...txEndpoints({ transfers: rows(500), logs: rows(500), internal: rows(500), cursors }),
+      http.get(`${API}/tokens/:addr`, ({ params }) => HttpResponse.json({ address: params.addr, symbol: 'T', decimals: 0 })),
+      http.get(`${API}/addresses/:addr/contract`, () => new HttpResponse(null, { status: 404 })),
+    );
+    mount();
+    await waitFor(() => expect(screen.getAllByTestId('transfer-row')).toHaveLength(50));
+    await waitFor(() => expect(screen.getByTestId('tab-trace')).toHaveTextContent('Internal Txns (50+)'));
+    expect(screen.getByTestId('tab-logs')).toHaveTextContent('Logs (50+)');
+    expect(cursors).toEqual({ transfers: [null], logs: [null], internal: [null] });
+  });
+
   it('draws transfers a page at a time and looks up only the tokens on screen', async () => {
     const tokenOf = (i: number) => '0x' + i.toString(16).padStart(40, '0');
     const transfers = Array.from({ length: 120 }, (_, i) => ({
@@ -90,8 +124,9 @@ describe('TransactionDetail', () => {
       from: '0x' + '1'.repeat(40), to: '0x' + '2'.repeat(40), value: '1', tokenType: 'ERC20',
     }));
     const looked = new Set<string>();
+    const cursors: Cursors = { transfers: [], logs: [], internal: [] };
     server.use(
-      ...txEndpoints({ transfers }),
+      ...txEndpoints({ transfers, cursors }),
       http.get(`${API}/tokens/:addr`, ({ params }) => {
         looked.add(String(params.addr).toLowerCase());
         return HttpResponse.json({ address: params.addr, symbol: 'T', decimals: 0 });
@@ -100,14 +135,17 @@ describe('TransactionDetail', () => {
     );
     mount();
     await waitFor(() => expect(screen.getAllByTestId('transfer-row')).toHaveLength(50));
-    expect(screen.getByTestId('transfers-show-more')).toHaveTextContent('Show 50 more (70 not shown)');
+    expect(screen.getByText('(50+)')).toBeInTheDocument();
     await waitFor(() => expect(looked.size).toBe(50));
     expect(looked.has(tokenOf(51))).toBe(false);
 
     await userEvent.click(screen.getByTestId('transfers-show-more'));
+    await waitFor(() => expect(screen.getAllByTestId('transfer-row')).toHaveLength(100));
     await userEvent.click(screen.getByTestId('transfers-show-more'));
-    expect(screen.getAllByTestId('transfer-row')).toHaveLength(120);
+    await waitFor(() => expect(screen.getAllByTestId('transfer-row')).toHaveLength(120));
     expect(screen.queryByTestId('transfers-show-more')).not.toBeInTheDocument();
+    expect(screen.getByText('(120)')).toBeInTheDocument();
+    expect(cursors.transfers).toEqual([null, '50', '100']);
   });
 
   const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
@@ -123,9 +161,11 @@ describe('TransactionDetail', () => {
     mount();
     await userEvent.click(await screen.findByTestId('tab-logs'));
     await waitFor(() => expect(screen.getAllByTestId('log-card')).toHaveLength(50));
+    expect(screen.getByTestId('tab-logs')).toHaveTextContent('Logs (50+)');
     await userEvent.click(screen.getByTestId('logs-show-more'));
-    expect(screen.getAllByTestId('log-card')).toHaveLength(70);
+    await waitFor(() => expect(screen.getAllByTestId('log-card')).toHaveLength(70));
     expect(screen.queryByTestId('logs-show-more')).not.toBeInTheDocument();
+    expect(screen.getByTestId('tab-logs')).toHaveTextContent('Logs (70)');
   });
 
   it('draws internal calls a page at a time', async () => {
@@ -135,11 +175,14 @@ describe('TransactionDetail', () => {
     server.use(...txEndpoints({ internal }), noContract());
     mount();
     await userEvent.click(await screen.findByTestId('tab-trace'));
-    await waitFor(() => expect(screen.getAllByTestId('trace-row')).toHaveLength(50));
-    expect(screen.getByTestId('trace-show-more')).toHaveTextContent('Show 50 more (71 not shown)');
+    // The top-level call plus the first 50 internal calls.
+    await waitFor(() => expect(screen.getAllByTestId('trace-row')).toHaveLength(51));
+    expect(screen.getByText('(50+ internal calls)')).toBeInTheDocument();
     await userEvent.click(screen.getByTestId('trace-show-more'));
+    await waitFor(() => expect(screen.getAllByTestId('trace-row')).toHaveLength(101));
     await userEvent.click(screen.getByTestId('trace-show-more'));
-    expect(screen.getAllByTestId('trace-row')).toHaveLength(121);
+    await waitFor(() => expect(screen.getAllByTestId('trace-row')).toHaveLength(121));
+    expect(screen.queryByTestId('trace-show-more')).not.toBeInTheDocument();
   });
 
   it('starts the next transaction on one page again', async () => {
@@ -151,15 +194,15 @@ describe('TransactionDetail', () => {
     server.use(
       ...txEndpoints({ logs: manyLogs(120) }),
       http.get(`${API}/transactions/${other}`, () => HttpResponse.json(makeTx(2, { hash: other }))),
-      http.get(`${API}/transactions/${other}/transfers`, () => HttpResponse.json([])),
-      http.get(`${API}/transactions/${other}/logs`, () => HttpResponse.json(manyLogs(120, other))),
-      http.get(`${API}/transactions/${other}/internal`, () => HttpResponse.json([])),
+      http.get(`${API}/transactions/${other}/transfers`, paged([])),
+      http.get(`${API}/transactions/${other}/logs`, paged(manyLogs(120, other))),
+      http.get(`${API}/transactions/${other}/internal`, paged([])),
       noContract(),
     );
     renderWithProviders(<><TransactionDetail /><GoToOther /></>, { path: '/tx/:hash', initialEntries: [`/tx/${hash}`] });
     await userEvent.click(await screen.findByTestId('tab-logs'));
     await userEvent.click(await screen.findByTestId('logs-show-more'));
-    expect(screen.getAllByTestId('log-card')).toHaveLength(100);
+    await waitFor(() => expect(screen.getAllByTestId('log-card')).toHaveLength(100));
 
     await userEvent.click(screen.getByRole('button', { name: 'other' }));
     await waitFor(() => expect(screen.getByTestId('tab-overview')).toHaveAttribute('aria-selected', 'true'));

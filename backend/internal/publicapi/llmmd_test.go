@@ -136,13 +136,13 @@ func (p *mdProvider) GetTransactionWithCategories(_ context.Context, h string) (
 	return p.tx(), nil
 }
 
-func (p *mdProvider) GetTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
+func (p *mdProvider) GetAllTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
 	return []types.TokenTransfer{{TxHash: mdTxHash, TokenAddress: mdToken, From: mdAddrA, To: mdAddrB, Value: "2500000", BlockNumber: 120, TokenType: "ERC20"}}, nil
 }
-func (p *mdProvider) GetInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
+func (p *mdProvider) GetAllInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
 	return []types.InternalTransaction{{TxHash: mdTxHash, From: mdToken, To: sp(mdAddrB), Value: "0", CallType: "call"}}, nil
 }
-func (p *mdProvider) GetLogsByTransaction(context.Context, string) ([]types.Log, error) {
+func (p *mdProvider) GetAllLogsByTransaction(context.Context, string) ([]types.Log, error) {
 	return []types.Log{{TxHash: mdTxHash, LogIndex: 0, Address: mdToken,
 		Topic0: sp("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"), Data: "0x2625a0"}}, nil
 }
@@ -535,7 +535,7 @@ type manyRowsProvider struct {
 	n int
 }
 
-func (p manyRowsProvider) GetTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
+func (p manyRowsProvider) GetAllTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
 	out := make([]types.TokenTransfer, p.n)
 	for i := range out {
 		out[i] = types.TokenTransfer{TxHash: mdTxHash, TokenAddress: mdToken, From: mdAddrA, To: mdAddrB, Value: "1", BlockNumber: 120, TokenType: "ERC20", LogIndex: i}
@@ -543,7 +543,7 @@ func (p manyRowsProvider) GetTransfersByTransaction(context.Context, string) ([]
 	return out, nil
 }
 
-func (p manyRowsProvider) GetInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
+func (p manyRowsProvider) GetAllInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
 	out := make([]types.InternalTransaction, p.n)
 	for i := range out {
 		to := mdAddrB
@@ -568,6 +568,25 @@ func TestLLMMD_TxTablesCapped(t *testing.T) {
 	}
 }
 
+// A list cut at the read cap is reported as a lower bound on the page and in the
+// Flow notes, never as the transaction's full count.
+func TestLLMMD_TxListsAtReadCapSayTruncated(t *testing.T) {
+	s := mdServer(manyRowsProvider{&mdProvider{}, types.MaxTxScopedRows}, 100000)
+	body := mdGet(s, "/tx/"+mdTxHash+"/llm.md").Body.String()
+	for _, want := range []string{
+		"## Token transfers (5000 or more)", "Showing the first 100 of 5000 or more token transfers.",
+		"## Internal transactions (5000 or more)", "Showing the first 100 of 5000 or more internal transactions.",
+		"Only the first 5000 internal calls, events or token transfers of this transaction were read",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "Token transfers (5000)") {
+		t.Error("a cut list is shown with an exact count")
+	}
+}
+
 // A token's decimals come from its contract; a huge count is not padded.
 func TestFormatUnitsBoundsDecimals(t *testing.T) {
 	if got := formatUnits("5", 2147483647); got != "5 (raw units)" {
@@ -589,13 +608,13 @@ func (p prunedTxProvider) GetTransactionWithCategories(ctx context.Context, h st
 	}
 	return tx, err
 }
-func (prunedTxProvider) GetTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
+func (prunedTxProvider) GetAllTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
 	return nil, nil
 }
-func (prunedTxProvider) GetInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
+func (prunedTxProvider) GetAllInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
 	return nil, nil
 }
-func (prunedTxProvider) GetLogsByTransaction(context.Context, string) ([]types.Log, error) {
+func (prunedTxProvider) GetAllLogsByTransaction(context.Context, string) ([]types.Log, error) {
 	return nil, nil
 }
 

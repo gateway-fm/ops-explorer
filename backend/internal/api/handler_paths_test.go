@@ -86,8 +86,8 @@ func (s *hpStub) GetContract(context.Context, string) (*types.Contract, error) {
 func (s *hpStub) GetInternalTransactionsByBlock(context.Context, uint64) ([]types.InternalTransaction, error) {
 	return nil, nil // nil -> handler must coerce to []
 }
-func (s *hpStub) GetLogsByTransaction(context.Context, string) ([]types.Log, error) {
-	return nil, nil
+func (s *hpStub) GetLogsByTransactionPage(context.Context, string, string, int) ([]types.Log, string, error) {
+	return nil, "", nil
 }
 
 func hpChiReq(method, target string, params map[string]string) *http.Request {

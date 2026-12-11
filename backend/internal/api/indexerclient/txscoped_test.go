@@ -44,7 +44,7 @@ func TestTxScopedReadsFollowTheCursor(t *testing.T) {
 		t.Run(fmt.Sprint(c.total), func(t *testing.T) {
 			calls := 0
 			p := setupProvider(t, &fakeIndexer{listLogs: pagedLogs(c.total, &calls)})
-			logs, err := p.GetLogsByTransaction(context.Background(), "0xtx")
+			logs, err := p.GetAllLogsByTransaction(context.Background(), "0xtx")
 			if err != nil {
 				t.Fatalf("err: %v", err)
 			}
@@ -71,7 +71,7 @@ func TestTxScopedReadsStopOnARepeatedCursor(t *testing.T) {
 			}, nil
 		},
 	})
-	rows, err := p.GetTransfersByTransaction(context.Background(), "0xtx")
+	rows, err := p.GetAllTransfersByTransaction(context.Background(), "0xtx")
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestInternalTxsByTxPagesAndKeepsCreateTarget(t *testing.T) {
 			}, nil
 		},
 	})
-	rows, err := p.GetInternalTransactionsByTx(context.Background(), "0xtx")
+	rows, err := p.GetAllInternalTransactionsByTx(context.Background(), "0xtx")
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -117,11 +117,53 @@ func TestTxScopedReadsStopOnAnEmptyPage(t *testing.T) {
 			return &indexerv1.ListLogsResponse{Page: &indexerv1.PageResponse{NextCursor: strconv.Itoa(calls)}}, nil
 		},
 	})
-	rows, err := p.GetLogsByTransaction(context.Background(), "0xtx")
+	rows, err := p.GetAllLogsByTransaction(context.Background(), "0xtx")
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
 	if len(rows) != 0 || calls != 1 {
 		t.Errorf("got %d rows in %d calls, want 0 in 1", len(rows), calls)
+	}
+}
+
+// The JSON list endpoints read one page per request: exactly one indexer call,
+// with the requested size and cursor.
+func TestTxScopedPageReadsOnePage(t *testing.T) {
+	calls := 0
+	p := setupProvider(t, &fakeIndexer{listLogs: pagedLogs(120, &calls)})
+	for _, c := range []struct {
+		cursor     string
+		rows       int
+		first      int
+		next       string
+		totalCalls int
+	}{
+		{cursor: "", rows: 50, first: 0, next: "50", totalCalls: 1},
+		{cursor: "50", rows: 50, first: 50, next: "100", totalCalls: 2},
+		{cursor: "100", rows: 20, first: 100, next: "", totalCalls: 3},
+	} {
+		logs, next, err := p.GetLogsByTransactionPage(context.Background(), "0xtx", c.cursor, 50)
+		if err != nil {
+			t.Fatalf("cursor %q: %v", c.cursor, err)
+		}
+		if len(logs) != c.rows || logs[0].LogIndex != c.first || next != c.next || calls != c.totalCalls {
+			t.Errorf("cursor %q: %d rows from %d, next %q after %d calls; want %d from %d, next %q after %d",
+				c.cursor, len(logs), logs[0].LogIndex, next, calls, c.rows, c.first, c.next, c.totalCalls)
+		}
+	}
+}
+
+func TestTxScopedPageEndsOnARepeatedCursor(t *testing.T) {
+	p := setupProvider(t, &fakeIndexer{
+		listTransfers: func(*indexerv1.ListTokenTransfersRequest) (*indexerv1.ListTokenTransfersResponse, error) {
+			return &indexerv1.ListTokenTransfersResponse{
+				Transfers: []*indexerv1.TokenTransfer{{LogIndex: 1}},
+				Page:      &indexerv1.PageResponse{NextCursor: "same"},
+			}, nil
+		},
+	})
+	_, next, err := p.GetTransfersByTransactionPage(context.Background(), "0xtx", "same", 50)
+	if err != nil || next != "" {
+		t.Errorf("next %q, err %v; want no next page", next, err)
 	}
 }

@@ -542,6 +542,25 @@ async function fetchAPI<T>(endpoint: string, options?: RequestInit, impersonatio
   return res.json();
 }
 
+// A page of a list whose endpoint returns a plain array and puts the cursor of
+// the next page in the X-Next-Cursor header (absent on the last page).
+export interface ListPage<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+async function fetchListPage<T>(endpoint: string, cursor?: string | null): Promise<ListPage<T>> {
+  const qs = cursor ? `?${new URLSearchParams({ cursor })}` : '';
+  const res = await fetch(`${API_BASE}${endpoint}${qs}`, {
+    credentials: 'include',
+    headers: defaultHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(`API error: ${res.status}`);
+  }
+  return { items: await res.json(), nextCursor: res.headers.get('X-Next-Cursor') || null };
+}
+
 export const api = {
   getStats: (impersonationToken?: string | null, signal?: AbortSignal) =>
     fetchAPI<ChainStats>('/stats', { signal }, impersonationToken),
@@ -599,11 +618,15 @@ export const api = {
 
   getTransaction: (hash: string) => fetchAPI<Transaction>(`/transactions/${hash}`),
 
-  getTransactionTransfers: (hash: string) => fetchAPI<TokenTransfer[]>(`/transactions/${hash}/transfers`),
+  // One page of a transaction's token transfers, logs or internal calls.
+  getTransactionTransfers: (hash: string, cursor?: string | null) =>
+    fetchListPage<TokenTransfer>(`/transactions/${hash}/transfers`, cursor),
 
-  getTransactionLogs: (hash: string) => fetchAPI<Log[]>(`/transactions/${hash}/logs`),
+  getTransactionLogs: (hash: string, cursor?: string | null) =>
+    fetchListPage<Log>(`/transactions/${hash}/logs`, cursor),
 
-  getTransactionInternalTxs: (hash: string) => fetchAPI<InternalTransaction[]>(`/transactions/${hash}/internal`),
+  getTransactionInternalTxs: (hash: string, cursor?: string | null) =>
+    fetchListPage<InternalTransaction>(`/transactions/${hash}/internal`, cursor),
 
   getTransactionFlow: (hash: string) => fetchAPI<TransactionFlow>(`/transactions/${hash}/flow`),
 

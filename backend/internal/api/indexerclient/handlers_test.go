@@ -398,7 +398,7 @@ func TestProvider_GetLogsByTransaction(t *testing.T) {
 			}, nil
 		},
 	})
-	logs, err := p.GetLogsByTransaction(context.Background(), "0xtx")
+	logs, err := p.GetAllLogsByTransaction(context.Background(), "0xtx")
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}

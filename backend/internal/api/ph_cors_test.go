@@ -74,3 +74,16 @@ func TestCORS_StandaloneEmptyAllowlistReflects(t *testing.T) {
 		t.Errorf("expected credentials allowed, got %q", acac)
 	}
 }
+
+// A cross-origin client can read the next-page cursor of a transaction list.
+func TestCORS_ExposesNextCursor(t *testing.T) {
+	s := corsServer([]string{"https://app.example.com"}, false)
+	s.provider = &hpStub{}
+	r := httptest.NewRequest(http.MethodGet, "/api/transactions/0xabc/logs", nil)
+	r.Header.Set("Origin", "https://app.example.com")
+	w := httptest.NewRecorder()
+	s.router.ServeHTTP(w, r)
+	if got := w.Header().Get("Access-Control-Expose-Headers"); got != NextCursorHeader {
+		t.Errorf("Access-Control-Expose-Headers = %q, want %q", got, NextCursorHeader)
+	}
+}

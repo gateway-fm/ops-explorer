@@ -10,7 +10,8 @@ import { useTokenMap } from '../hooks/useTokenMap';
 import { AddressLink, TokenAddressLink } from '../components/AddressLink';
 import { AddressLabel } from '../components/AddressLabel';
 import { CallTraceTree } from '../components/CallTraceTree';
-import { ROWS_PER_PAGE, ShowMore } from '../components/ShowMore';
+import { ShowMore } from '../components/ShowMore';
+import { listCount, useTxListPages } from '../hooks/useTxListPages';
 import { TransactionFlow } from '../components/TransactionFlow';
 
 import { PageHeader } from '../components/PageHeader';
@@ -51,8 +52,7 @@ function TxCategoryBadges({ categories }: { categories?: TxCategory[] }) {
   );
 }
 
-// Keyed by the hash, so moving to another transaction starts afresh: on the Overview
-// tab, with one page of each list rather than however many pages the last one showed.
+// Keyed by the hash, so moving to another transaction starts afresh on the Overview tab.
 // The open tab lives in the URL (?tab=), so Back from a linked page returns to it.
 export function TransactionDetail() {
   const { hash } = useParams<{ hash: string }>();
@@ -84,26 +84,14 @@ function TransactionDetailView({ hash }: { hash?: string }) {
     retry: false,
   });
 
-  const { data: transfers } = useQuery({
-    queryKey: ['transaction-transfers', hash],
-    queryFn: () => api.getTransactionTransfers(hash!),
-    enabled: !!hash,
-    retry: false,
-  });
-
-  const { data: logs } = useQuery({
-    queryKey: ['transaction-logs', hash],
-    queryFn: () => api.getTransactionLogs(hash!),
-    enabled: !!hash,
-    retry: false,
-  });
-
-  const { data: internalTxs } = useQuery({
-    queryKey: ['transaction-internal', hash],
-    queryFn: () => api.getTransactionInternalTxs(hash!),
-    enabled: !!hash,
-    retry: false,
-  });
+  // One page of each list up front (the first pages of logs and internal calls
+  // decide whether their tabs show); further pages only on "Show more".
+  const transferPages = useTxListPages('transfers', hash, api.getTransactionTransfers);
+  const logPages = useTxListPages('logs', hash, api.getTransactionLogs);
+  const internalPages = useTxListPages('internal', hash, api.getTransactionInternalTxs);
+  const transfers = transferPages.rows;
+  const logs = logPages.rows;
+  const internalTxs = internalPages.rows;
 
   // Fetched only while the Flow tab is open: the other tabs never pay for it.
   const { data: flow, isLoading: flowLoading, error: flowError } = useQuery({
@@ -113,12 +101,7 @@ function TransactionDetailView({ hash }: { hash?: string }) {
     retry: false,
   });
 
-  // A transaction can carry thousands of transfers and logs: draw them a page at a
-  // time, and look up token details only for the transfers on screen.
-  const [shownTransfers, setShownTransfers] = useState(ROWS_PER_PAGE);
-  const [shownLogs, setShownLogs] = useState(ROWS_PER_PAGE);
-  const visibleTransfers = (transfers || []).slice(0, shownTransfers);
-  const tokenMap = useTokenMap(visibleTransfers.map(t => t.tokenAddress));
+  const tokenMap = useTokenMap((transfers || []).map(t => t.tokenAddress));
 
   // Batch check logic removed; visibility metadata is now attached directly to API responses
 
@@ -183,7 +166,7 @@ function TransactionDetailView({ hash }: { hash?: string }) {
             aria-selected={activeTab === 'logs'}
             className={activeTab === 'logs' ? 'tab-active' : 'tab'}
           >
-            Logs ({logs?.length || 0})
+            Logs ({listCount(logs?.length || 0, logPages.hasMore)})
           </button>
         )}
         {hasTrace && (
@@ -194,7 +177,7 @@ function TransactionDetailView({ hash }: { hash?: string }) {
             aria-selected={activeTab === 'trace'}
             className={activeTab === 'trace' ? 'tab-active' : 'tab'}
           >
-            Internal Txns ({internalTxs?.length || 0})
+            Internal Txns ({listCount(internalTxs?.length || 0, internalPages.hasMore)})
           </button>
         )}
       </div>
@@ -282,10 +265,10 @@ function TransactionDetailView({ hash }: { hash?: string }) {
               <div className="info-row">
                 <div className="info-label flex items-start gap-1">
                   <span>ERC-20 Tokens Transferred</span>
-                  <span className="text-xs text-neutral-400">({transfers.length})</span>
+                  <span className="text-xs text-neutral-400">({listCount(transfers.length, transferPages.hasMore)})</span>
                 </div>
                 <div className="flex flex-col gap-2">
-                  {visibleTransfers.map((transfer) => {
+                  {transfers.map((transfer) => {
                     const tokenInfo = tokenMap[transfer.tokenAddress.toLowerCase()];
                     return (
                       <TokenTransferRow
@@ -296,7 +279,7 @@ function TransactionDetailView({ hash }: { hash?: string }) {
                       />
                     );
                   })}
-                  <ShowMore shown={visibleTransfers.length} total={transfers.length} onMore={() => setShownTransfers(n => n + ROWS_PER_PAGE)} testId="transfers-show-more" />
+                  <ShowMore hasMore={transferPages.hasMore} loading={transferPages.loadingMore} onMore={transferPages.loadMore} testId="transfers-show-more" />
                 </div>
               </div>
             )}
@@ -405,16 +388,21 @@ function TransactionDetailView({ hash }: { hash?: string }) {
       {/* Logs Tab */}
       {activeTab === 'logs' && logs && (
         <div className="space-y-4">
-          {logs.slice(0, shownLogs).map((log) => (
+          {logs.map((log) => (
             <LogCard key={`${log.txHash}-${log.logIndex}`} log={log} />
           ))}
-          <ShowMore shown={Math.min(shownLogs, logs.length)} total={logs.length} onMore={() => setShownLogs(n => n + ROWS_PER_PAGE)} testId="logs-show-more" />
+          <ShowMore hasMore={logPages.hasMore} loading={logPages.loadingMore} onMore={logPages.loadMore} testId="logs-show-more" />
         </div>
       )}
 
       {/* Internal Transactions / Call Trace Tab */}
       {activeTab === 'trace' && internalTxs && (
-        <CallTraceTree tx={tx} internalTxs={internalTxs} />
+        <CallTraceTree
+          tx={tx}
+          internalTxs={internalTxs}
+          more={<ShowMore hasMore={internalPages.hasMore} loading={internalPages.loadingMore} onMore={internalPages.loadMore} testId="trace-show-more" />}
+          countLabel={listCount(internalTxs.length, internalPages.hasMore)}
+        />
       )}
     </div>
   );

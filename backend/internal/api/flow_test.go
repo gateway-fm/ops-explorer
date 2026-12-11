@@ -25,13 +25,13 @@ type flowStub struct {
 func (s *flowStub) GetTransaction(context.Context, string) (*types.Transaction, error) {
 	return s.tx, s.txErr
 }
-func (s *flowStub) GetInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
+func (s *flowStub) GetAllInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
 	return nil, nil
 }
-func (s *flowStub) GetLogsByTransaction(context.Context, string) ([]types.Log, error) {
+func (s *flowStub) GetAllLogsByTransaction(context.Context, string) ([]types.Log, error) {
 	return nil, nil
 }
-func (s *flowStub) GetTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
+func (s *flowStub) GetAllTransfersByTransaction(context.Context, string) ([]types.TokenTransfer, error) {
 	return nil, nil
 }
 func (s *flowStub) GetContract(context.Context, string) (*types.Contract, error) { return nil, nil }
