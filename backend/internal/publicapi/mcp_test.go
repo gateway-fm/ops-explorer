@@ -182,6 +182,20 @@ func TestMCP_PrunedTransaction(t *testing.T) {
 	assertPrunedTxPage(t, got)
 }
 
+func TestMCP_ChainStatsUnavailableTotals(t *testing.T) {
+	p := &mdProvider{stats: &types.ChainStats{TotalBlocks: 121, Unavailable: []string{"totalTransactions"}}}
+	_, ts := mcpTestServer(t, p, 1000, "https://explorer.example")
+	got, isErr := mcpCall(t, mcpConnect(t, ts.URL, mcpTestKey), "get_chain_stats", nil)
+	if isErr {
+		t.Fatalf("tool error: %s", got)
+	}
+	for _, w := range []string{"**Total transactions:** Unavailable", "**Total addresses:** 0"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("missing %q:\n%s", w, got)
+		}
+	}
+}
+
 func TestMCP_Search(t *testing.T) {
 	_, ts := mcpTestServer(t, &mdProvider{}, 1000, "https://explorer.example")
 	cs := mcpConnect(t, ts.URL, mcpTestKey)

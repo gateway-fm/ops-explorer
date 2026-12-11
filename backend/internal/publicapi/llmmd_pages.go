@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -251,17 +252,24 @@ const mdStatsUnavailable = "Network totals are unavailable right now."
 // and logs when its block is pruned from the index.
 const mdPrunedList = "Not available: this transaction's block is no longer kept in the explorer's index."
 
-// statsFields lists the chain totals the indexer provides. TotalTokens is
-// not among them (it is always zero there), so it is not shown.
+// statsFields lists the chain totals the explorer's stat tiles show. A value
+// the source marks unavailable carries a zero placeholder, so it reads
+// "Unavailable" rather than a count.
 func statsFields(st *types.ChainStats) []mdField {
 	if st == nil {
 		return nil
 	}
+	value := func(field, v string) string {
+		if slices.Contains(st.Unavailable, field) {
+			return "Unavailable"
+		}
+		return v
+	}
 	return []mdField{
-		{"Total blocks", strconv.FormatInt(st.TotalBlocks, 10)},
-		{"Total transactions", strconv.FormatInt(st.TotalTransactions, 10)},
-		{"Total addresses", strconv.FormatInt(st.TotalAddresses, 10)},
-		{"Average block time", strconv.FormatFloat(st.AvgBlockTime, 'f', 2, 64) + " s"},
+		{"Total blocks", value("totalBlocks", strconv.FormatInt(st.TotalBlocks, 10))},
+		{"Total transactions", value("totalTransactions", strconv.FormatInt(st.TotalTransactions, 10))},
+		{"Total addresses", value("totalAddresses", strconv.FormatInt(st.TotalAddresses, 10))},
+		{"Average block time", value("avgBlockTime", strconv.FormatFloat(st.AvgBlockTime, 'f', 2, 64)+" s")},
 	}
 }
 

@@ -43,11 +43,12 @@ func up(v uint64) *uint64 { return &v }
 // mdProvider serves one small, fixed chain. Unknown keys return nil (not found).
 type mdProvider struct {
 	api.DataProvider
-	fail        error // when set, every read fails with it
-	statsErr    error // GetChainStats fails
-	contractErr error // GetContract fails
-	blockTxs    int   // block header transaction count; 0 means 1
-	holderTotal int64 // token holder total; 0 means 1
+	fail        error             // when set, every read fails with it
+	statsErr    error             // GetChainStats fails
+	stats       *types.ChainStats // GetChainStats answer; nil means the default totals
+	contractErr error             // GetContract fails
+	blockTxs    int               // block header transaction count; 0 means 1
+	holderTotal int64             // token holder total; 0 means 1
 
 	transferOffsets []int // offsets GetTransfersByToken was called with
 }
@@ -87,7 +88,9 @@ func (p *mdProvider) GetChainStats(context.Context) (*types.ChainStats, error) {
 	if p.statsErr != nil {
 		return nil, p.statsErr
 	}
-	// Only the fields the indexer fills in (no TotalTokens).
+	if p.stats != nil {
+		return p.stats, nil
+	}
 	return &types.ChainStats{TotalBlocks: 121, TotalTransactions: 3000, TotalAddresses: 40, AvgBlockTime: 0.25}, nil
 }
 func (p *mdProvider) GetBlocks(context.Context, int, *uint64) ([]types.Block, error) {
@@ -440,6 +443,30 @@ func TestLLMMD_UnavailableDataIsNotZero(t *testing.T) {
 	body := mdGet(mdServer(&mdProvider{contractErr: errors.New("timeout")}, 100000), "/address/"+mdToken+"/llm.md").Body.String()
 	if strings.Contains(body, "**Verified:** No") || !strings.Contains(body, "**Verified:** Unknown") {
 		t.Errorf("contract read failure shown as a verification result:\n%s", body)
+	}
+}
+
+// A total the source marks unavailable reads "Unavailable", while a genuine zero
+// stays a zero.
+func TestLLMMD_UnavailableTotalsPerMetric(t *testing.T) {
+	stats := &types.ChainStats{
+		TotalBlocks: 121, TotalAddresses: 0, AvgBlockTime: 0,
+		Unavailable: []string{"totalTransactions", "avgBlockTime"},
+	}
+	want := []string{
+		"**Total blocks:** 121",
+		"**Total transactions:** Unavailable",
+		"**Total addresses:** 0",
+		"**Average block time:** Unavailable",
+	}
+	s := mdServer(&mdProvider{stats: stats}, 100000)
+	for _, path := range []string{"/llm.md", "/stats/llm.md"} {
+		body := mdGet(s, path).Body.String()
+		for _, w := range want {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s: missing %q:\n%s", path, w, body)
+			}
+		}
 	}
 }
 
