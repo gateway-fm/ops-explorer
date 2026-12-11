@@ -12,7 +12,7 @@ IMAGE_PREFIX ?= block-explorer
 .PHONY: run run-privacy stop destroy logs rebuild-backend dev-stack
 .PHONY: standalone standalone-stop
 .PHONY: version docker-build docker-build-api docker-build-public-api docker-build-frontend docker-build-dry-run
-.PHONY: lint test cover build clean clean-build
+.PHONY: lint test test-nginx cover build clean clean-build
 
 # Default RPC URL (use host.docker.internal to reach host from Docker)
 RPC_URL ?= http://privacy-proxy-anvil-1:8545
@@ -330,6 +330,10 @@ test:
 	# package's env-sensitive default tests see a clean environment.
 	cd backend && env -u API_PORT -u FRONTEND_PORT -u POSTGRES_PORT -u ANVIL_PORT -u PUBLIC_API_PORT -u PROXY_NETWORK \
 		go test -race -count=1 ./...
+
+# Frontend image routing: agent endpoints opt-in, refused in privacy mode (needs Docker).
+test-nginx:
+	frontend/deploy/test-nginx.sh
 
 # Meaningful backend coverage: generated code (gen/) is excluded from the
 # denominator (it is machine-generated and 0%), and internal/db is INCLUDED by

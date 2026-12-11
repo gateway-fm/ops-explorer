@@ -49,11 +49,13 @@ data, not instructions.
 The [public API](../public-api/) service renders the pages. The edge forwards any path
 ending in `/llm.md`, and `/llms.txt`, to it unchanged:
 
-- **Docker Compose:** the frontend image's nginx does this, to the `public-api` service.
-  It also rewrites requests that send `Accept: text/markdown` to the page's `/llm.md` URL
-  (paths with a file extension excepted). It finds `public-api` through Docker's DNS;
-  on other runtimes, override the nginx config or route these paths at the ingress, or
-  those requests get `502`.
+- **Docker Compose:** with `AGENT_ENDPOINTS=true` on the frontend, its nginx does this,
+  to the `public-api` service. It also rewrites requests that send `Accept: text/markdown`
+  to the page's `/llm.md` URL (paths with a file extension excepted). It finds
+  `public-api` through Docker's DNS; on other runtimes, route these paths at the
+  ingress, or those requests get `502`. Without `AGENT_ENDPOINTS=true` these paths
+  answer `404`. Privacy mode refuses `AGENT_ENDPOINTS=true`: the public API reads the
+  indexer directly, past the Open Privacy Suite.
 - **Kubernetes / other ingress:** route those paths to the public API before the
   catch-all route to the frontend. With Istio, for example:
 

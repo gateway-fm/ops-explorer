@@ -200,6 +200,9 @@ services:
       # the multi-network switcher, set this to "true" AND serve a
       # featured-networks.json listing >= 2 networks. See https://gateway-fm.github.io/ops-explorer/configuration/network-modes/.
       VITE_MULTI_NETWORK_ENABLED: "false"
+      # Agent endpoints (/llm.md pages, /llms.txt, /mcp), proxied to the
+      # public-api. Off unless set to "true"; refused in privacy mode.
+      AGENT_ENDPOINTS: ${AGENT_ENDPOINTS:-false}
 
 volumes:
   indexer_postgres_data:

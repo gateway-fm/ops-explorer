@@ -28,5 +28,34 @@ echo "};" >> "$CONFIG_FILE"
 
 echo "Runtime config generated with $(grep -c '"VITE_' "$CONFIG_FILE") variables"
 
+# Agent endpoints (/llm.md pages, /llms.txt, /mcp) are proxied to the
+# public-api only on AGENT_ENDPOINTS=true. The public-api reads the indexer
+# directly, so a privacy-mode deployment must never route to it: the
+# combination is a startup error rather than a silent bypass of redaction.
+AGENT_CONF_DIR="/etc/nginx/agent-endpoints"
+AGENT_CONF_SRC="/etc/nginx/agent-endpoints.d"
+rm -f "$AGENT_CONF_DIR"/*.conf
+case "${AGENT_ENDPOINTS:-false}" in
+  true)
+    case "${PRIVACY_MODE:-false}" in
+      false) ;;
+      *)
+        echo "AGENT_ENDPOINTS=true is not allowed when PRIVACY_MODE is set (PRIVACY_MODE=${PRIVACY_MODE})" >&2
+        exit 1
+        ;;
+    esac
+    cp "$AGENT_CONF_SRC/agent-endpoints-on.conf" "$AGENT_CONF_DIR/agent-endpoints.conf"
+    echo "Agent endpoints: on"
+    ;;
+  false)
+    cp "$AGENT_CONF_SRC/agent-endpoints-off.conf" "$AGENT_CONF_DIR/agent-endpoints.conf"
+    echo "Agent endpoints: off"
+    ;;
+  *)
+    echo "AGENT_ENDPOINTS must be true or false, got: ${AGENT_ENDPOINTS}" >&2
+    exit 1
+    ;;
+esac
+
 # Start nginx
 exec nginx -g "daemon off;"

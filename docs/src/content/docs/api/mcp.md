@@ -101,7 +101,8 @@ is configured.
 
 Route `/mcp` to the public API at the edge, like the Markdown pages:
 
-- **Docker Compose:** the frontend image's nginx forwards `/mcp` to `public-api`.
+- **Docker Compose:** with `AGENT_ENDPOINTS=true` on the frontend, its nginx forwards
+  `/mcp` to `public-api` (refused in privacy mode, as for the Markdown pages).
 - **Kubernetes / other ingress:** route `/mcp` to the public API before the catch-all
   route to the frontend. With Istio, add `- uri: { exact: /mcp }` to the Markdown
   pages' match list.

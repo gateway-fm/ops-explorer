@@ -47,6 +47,12 @@ services:
       - default
       - privacy-proxy
 
+  # The frontend image refuses AGENT_ENDPOINTS=true when this is set: the
+  # public-api reads the indexer directly, past the Open Privacy Suite.
+  frontend:
+    environment:
+      PRIVACY_MODE: "true"
+
 networks:
   privacy-proxy:
     external: true

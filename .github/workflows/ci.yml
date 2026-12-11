@@ -266,6 +266,17 @@ jobs:
       - name: Type check & build
         run: npm run build
 
+  frontend-nginx:
+    name: Frontend nginx routing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Agent endpoints are opt-in and refused in privacy mode
+        run: frontend/deploy/test-nginx.sh
+
   e2e-ui-mock:
     name: E2E (Playwright, mock UI) — PR
     # Self-contained mock-based basic-UI suite (PLAN_UI_E2E_TESTS.md §1/§4):
