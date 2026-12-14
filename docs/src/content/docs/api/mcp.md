@@ -101,6 +101,10 @@ is configured.
 4. To revoke a key, remove its digest and restart (or let the secret sync roll) the
    public API.
 
+Each tool call is logged as `mcp tool call` with the tool name and `key`, the first 8
+hex characters of the caller's digest. To revoke the key behind a run of calls, remove
+the digest that starts with those characters.
+
 Route `/mcp` to the public API at the edge, like the Markdown pages:
 
 - **Docker Compose:** with `AGENT_ENDPOINTS=true` on the frontend, its nginx forwards
