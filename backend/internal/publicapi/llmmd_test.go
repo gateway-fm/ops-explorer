@@ -46,6 +46,7 @@ type mdProvider struct {
 	api.DataProvider
 	fail        error             // when set, every read fails with it
 	statsErr    error             // GetChainStats fails
+	statsHang   bool              // GetChainStats waits until its context ends
 	stats       *types.ChainStats // GetChainStats answer; nil means the default totals
 	contractErr error             // GetContract fails
 	blockTxs    int               // block header transaction count; 0 means 1
@@ -84,7 +85,11 @@ func (p *mdProvider) token() *types.Token {
 	}
 }
 
-func (p *mdProvider) GetChainStats(context.Context) (*types.ChainStats, error) {
+func (p *mdProvider) GetChainStats(ctx context.Context) (*types.ChainStats, error) {
+	if p.statsHang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if p.fail != nil {
 		return nil, p.fail
 	}
@@ -658,5 +663,22 @@ func TestLLMMD_TransactionReadsTokensOnce(t *testing.T) {
 	}
 	if n := p.tokenCalls.Load(); n != 1 {
 		t.Errorf("GetToken called %d times, want 1", n)
+	}
+}
+
+// A slow stats read does not hold the page: past the stats bound the totals
+// show as unavailable and the rest of the page renders.
+func TestLLMMD_SlowStatsDoNotHoldThePage(t *testing.T) {
+	s := mdServer(&mdProvider{statsHang: true}, 100000)
+	s.mdStatsTimeout = 50 * time.Millisecond
+	for _, path := range []string{"/llm.md", "/stats/llm.md"} {
+		start := time.Now()
+		w := mdGet(s, path)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), mdStatsUnavailable) {
+			t.Errorf("%s: status %d, want 200 with unavailable totals: %s", path, w.Code, w.Body)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%s took %v", path, d)
+		}
 	}
 }

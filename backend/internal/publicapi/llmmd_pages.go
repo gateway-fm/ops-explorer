@@ -138,6 +138,25 @@ func tokenAmount(raw string, t *types.Token) string {
 	return out
 }
 
+// mdStatsTimeout bounds the optional chain-stats read on the home and stats
+// pages (and get_chain_stats), the same 6 s the explorer API waits for slow
+// stats since #217. Past it the totals show as unavailable instead of the
+// whole page waiting for the router's 30 s timeout.
+const mdStatsTimeout = 6 * time.Second
+
+func (s *Server) optionalChainStats(ctx context.Context) (*types.ChainStats, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.statsTimeout())
+	defer cancel()
+	return s.provider.GetChainStats(ctx)
+}
+
+func (s *Server) statsTimeout() time.Duration {
+	if s.mdStatsTimeout > 0 {
+		return s.mdStatsTimeout
+	}
+	return mdStatsTimeout
+}
+
 // tokenMeta looks up token metadata for up to mdMaxTokenMeta distinct
 // addresses, in parallel. Missing or failed lookups map to nil: a page still
 // renders, with raw amounts, and the flow builder knows not to retry them.
@@ -207,7 +226,7 @@ func (s *Server) mdHome(ctx context.Context, d *mdDoc, _ string, _ url.Values) e
 	g.Go(func() error {
 		// Optional: on failure the totals are reported as unavailable, never
 		// as zeros an agent would read as facts.
-		if st, err := s.provider.GetChainStats(gctx); err == nil {
+		if st, err := s.optionalChainStats(gctx); err == nil {
 			stats = st
 		}
 		return nil
@@ -1193,7 +1212,7 @@ func (s *Server) mdStats(ctx context.Context, d *mdDoc, _ string, _ url.Values) 
 	g.Go(func() error {
 		// Optional: on failure the totals are reported as unavailable, never
 		// as zeros an agent would read as facts.
-		if st, err := s.provider.GetChainStats(gctx); err == nil {
+		if st, err := s.optionalChainStats(gctx); err == nil {
 			stats = st
 		}
 		return nil

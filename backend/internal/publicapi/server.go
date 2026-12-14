@@ -30,6 +30,8 @@ type Server struct {
 	// agentEndpoints turns on /llm.md, /llms.txt and /mcp (AGENT_ENDPOINTS).
 	// Off by default: those paths answer 404 until it is set.
 	agentEndpoints bool
+	// mdStatsTimeout overrides the stats read bound in tests; 0 = default.
+	mdStatsTimeout time.Duration
 }
 
 // NewServer creates a new public API server. The gasTracker parameter
