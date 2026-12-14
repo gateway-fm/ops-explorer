@@ -2,8 +2,10 @@ package publicapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,7 +37,13 @@ type RateLimiter struct {
 	// X-Forwarded-For. The client is the entry the outermost of them appended:
 	// the trustedHops-th from the RIGHT. Entries left of it were sent by the
 	// client and are never trusted. 0 means no proxy: key on the TCP peer.
+	// Ignored when trustedProxies is set.
 	trustedHops int
+	// trustedProxies, when non-empty, replaces the hop count: X-Forwarded-For
+	// is read only when the TCP peer is in one of these prefixes, and is walked
+	// right to left past trusted entries (nginx's set_real_ip_from +
+	// real_ip_recursive). The first untrusted entry is the client.
+	trustedProxies []netip.Prefix
 }
 
 // NewRateLimiter creates a rate limiter with the given request limit per
@@ -58,6 +66,41 @@ func (rl *RateLimiter) SetTrustedHops(n int) {
 		n = 0
 	}
 	rl.trustedHops = n
+}
+
+// ParseTrustedProxies parses a comma-separated list of CIDR prefixes or bare
+// IP addresses (a bare address is a single-host prefix). Empty entries are
+// skipped; an empty list returns nil.
+func ParseTrustedProxies(list string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, raw := range strings.Split(list, ",") {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		if strings.Contains(v, "/") {
+			p, err := netip.ParsePrefix(v)
+			if err != nil {
+				return nil, fmt.Errorf("trusted proxy %q: %w", v, err)
+			}
+			out = append(out, p.Masked())
+			continue
+		}
+		a, err := netip.ParseAddr(v)
+		if err != nil {
+			return nil, fmt.Errorf("trusted proxy %q: not an IP address or CIDR prefix", v)
+		}
+		a = a.Unmap()
+		out = append(out, netip.PrefixFrom(a, a.BitLen()))
+	}
+	return out, nil
+}
+
+// SetTrustedProxies sets the proxies whose X-Forwarded-For entries are
+// trusted. A non-empty list replaces the hop count; nil restores it. Call
+// before serving.
+func (rl *RateLimiter) SetTrustedProxies(p []netip.Prefix) {
+	rl.trustedProxies = p
 }
 
 // Middleware returns an HTTP middleware that enforces rate limiting.
@@ -108,33 +151,87 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// clientIP is the rate-limit key. Behind trustedHops proxies it is the
-// address the outermost trusted proxy appended to X-Forwarded-For (the
-// trustedHops-th entry from the right); a client can prepend anything it
-// likes to the header, so entries left of that one are never used. When
-// the header has fewer entries, or that entry is not an IP, the TCP peer is
-// used.
+// clientIP is the rate-limit key.
 //
-// The limiter cannot tell a proxy from a client: a caller that reaches the
+// With trusted proxies configured, see clientIPFromTrustedProxies.
+//
+// Otherwise, behind trustedHops proxies it is the address the outermost
+// trusted proxy appended to X-Forwarded-For (the trustedHops-th entry from
+// the right); a client can prepend anything it likes to the header, so
+// entries left of that one are never used. When the header has fewer
+// entries, or that entry is not an IP, the TCP peer is used.
+//
+// The hop count cannot tell a proxy from a client: a caller that reaches the
 // service directly while trustedHops > 0 can send its own header and choose
 // its key. Where the API is reachable both directly and through a proxy,
-// only the proxied path is protected; set trustedHops to 0 if direct access
-// is the one that matters.
+// configure trusted proxies instead.
 func (rl *RateLimiter) clientIP(r *http.Request) string {
+	if len(rl.trustedProxies) > 0 {
+		return rl.clientIPFromTrustedProxies(r)
+	}
 	if rl.trustedHops > 0 {
-		var hops []string
-		for _, v := range r.Header.Values("X-Forwarded-For") {
-			for _, h := range strings.Split(v, ",") {
-				hops = append(hops, strings.TrimSpace(h))
-			}
-		}
+		hops := forwardedFor(r)
 		if i := len(hops) - rl.trustedHops; i >= 0 && i < len(hops) {
 			if ip := net.ParseIP(hops[i]); ip != nil {
 				return ip.String()
 			}
 		}
 	}
+	return peerHost(r)
+}
 
+// clientIPFromTrustedProxies keys on the TCP peer unless the peer is a
+// trusted proxy. Then it walks X-Forwarded-For from the right, skipping
+// entries that are trusted proxies too; the first untrusted entry is the
+// client. A direct caller (untrusted peer) never has its header read, so it
+// cannot choose its key. If the walk hits an entry that is not an IP, the
+// last address it trusted is used (a proxy's bucket, never a key the client
+// picked). If every entry is trusted, the leftmost one is the client.
+func (rl *RateLimiter) clientIPFromTrustedProxies(r *http.Request) string {
+	peer := peerHost(r)
+	addr, err := netip.ParseAddr(peer)
+	if err != nil || !rl.isTrustedProxy(addr) {
+		return peer
+	}
+	client := addr
+	hops := forwardedFor(r)
+	for i := len(hops) - 1; i >= 0; i-- {
+		a, err := netip.ParseAddr(hops[i])
+		if err != nil {
+			break
+		}
+		client = a.Unmap()
+		if !rl.isTrustedProxy(client) {
+			break
+		}
+	}
+	return client.String()
+}
+
+func (rl *RateLimiter) isTrustedProxy(a netip.Addr) bool {
+	a = a.Unmap()
+	for _, p := range rl.trustedProxies {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// forwardedFor returns every X-Forwarded-For entry, across header lines, in
+// order, trimmed.
+func forwardedFor(r *http.Request) []string {
+	var hops []string
+	for _, v := range r.Header.Values("X-Forwarded-For") {
+		for _, h := range strings.Split(v, ",") {
+			hops = append(hops, strings.TrimSpace(h))
+		}
+	}
+	return hops
+}
+
+// peerHost is the TCP peer's address without the port.
+func peerHost(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr

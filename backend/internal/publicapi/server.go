@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"explorer/internal/api"
@@ -128,6 +129,10 @@ func (s *Server) setupRoutes() {
 // the caller's address to X-Forwarded-For; the rate limiter keys on the entry
 // the outermost one appended. 0 = clients connect directly (key on the peer).
 func (s *Server) SetTrustedProxyHops(n int) { s.rateLimiter.SetTrustedHops(n) }
+
+// SetTrustedProxies sets the proxy prefixes whose X-Forwarded-For entries the
+// rate limiter trusts. A non-empty list replaces the hop count.
+func (s *Server) SetTrustedProxies(p []netip.Prefix) { s.rateLimiter.SetTrustedProxies(p) }
 
 // Start starts the HTTP server, blocking until the context is cancelled.
 func (s *Server) Start(ctx context.Context) error {

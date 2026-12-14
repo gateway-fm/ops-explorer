@@ -266,3 +266,96 @@ func TestRateLimiterForgedXFFDoesNotEscapeLimit(t *testing.T) {
 		t.Fatalf("codes %v: the third request from the same client must be limited", codes)
 	}
 }
+
+// --- Client key with configured trusted proxies (RATE_LIMIT_TRUSTED_PROXIES) ---
+
+func tcKeyProxies(t *testing.T, proxies, peer string, xff ...string) string {
+	t.Helper()
+	p, err := ParseTrustedProxies(proxies)
+	if err != nil {
+		t.Fatalf("ParseTrustedProxies(%q): %v", proxies, err)
+	}
+	// trustedHops is deliberately non-zero: the proxy list must win over it.
+	rl := &RateLimiter{limit: 1, window: time.Minute, trustedHops: 1, trustedProxies: p}
+	req := httptest.NewRequest(http.MethodGet, "/llm.md", nil)
+	req.RemoteAddr = peer
+	for _, v := range xff {
+		req.Header.Add("X-Forwarded-For", v)
+	}
+	return rl.clientIP(req)
+}
+
+func TestRateLimiterKeyTrustedProxies(t *testing.T) {
+	const nets = "10.0.0.0/8, 192.0.2.10, fd00::/8"
+	cases := []struct {
+		name string
+		peer string
+		xff  []string
+		want string
+	}{
+		{"direct caller: XFF ignored", "198.51.100.9:1", []string{"203.0.113.99"}, "198.51.100.9"},
+		{"direct caller, no XFF", "198.51.100.9:1", nil, "198.51.100.9"},
+		{"trusted peer, no XFF: peer", "10.0.0.2:1", nil, "10.0.0.2"},
+		{"one proxy", "10.0.0.2:1", []string{"198.51.100.7"}, "198.51.100.7"},
+		{"spoofed prefix ignored (IPv4)", "10.0.0.2:1", []string{"203.0.113.99, 198.51.100.7"}, "198.51.100.7"},
+		{"chain of trusted proxies skipped", "10.0.0.2:1", []string{"203.0.113.99, 198.51.100.7, 192.0.2.10, 10.9.9.9"}, "198.51.100.7"},
+		{"across header lines", "10.0.0.2:1", []string{"203.0.113.99", "198.51.100.7, 10.0.0.1"}, "198.51.100.7"},
+		{"spoofed prefix ignored (IPv6)", "[fd00::2]:1", []string{"2001:db8::bad, 2001:db8::1"}, "2001:db8::1"},
+		{"IPv4-mapped peer is trusted", "[::ffff:10.0.0.2]:1", []string{"198.51.100.7"}, "198.51.100.7"},
+		{"non-IP entry stops at last trusted", "10.0.0.2:1", []string{"203.0.113.99, not-an-ip, 10.0.0.1"}, "10.0.0.1"},
+		{"all trusted: leftmost", "10.0.0.2:1", []string{"10.0.0.5, 10.0.0.1"}, "10.0.0.5"},
+	}
+	for _, c := range cases {
+		if got := tcKeyProxies(t, nets, c.peer, c.xff...); got != c.want {
+			t.Errorf("%s: key %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestParseTrustedProxies(t *testing.T) {
+	p, err := ParseTrustedProxies(" 10.1.2.3/8 ,, 192.0.2.1, 2001:db8::1 ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{}
+	for _, x := range p {
+		got = append(got, x.String())
+	}
+	want := []string{"10.0.0.0/8", "192.0.2.1/32", "2001:db8::1/128"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	if p, err := ParseTrustedProxies(""); err != nil || p != nil {
+		t.Fatalf("empty: %v %v, want nil nil", p, err)
+	}
+	for _, bad := range []string{"10.0.0.0/33", "proxy.local", "10.0.0.0/8,nope"} {
+		if _, err := ParseTrustedProxies(bad); err == nil {
+			t.Errorf("%q: want an error", bad)
+		}
+	}
+}
+
+// With trusted proxies set, a direct caller rotating XFF stays in its own bucket.
+func TestRateLimiterTrustedProxiesDirectCallerCannotRotateKey(t *testing.T) {
+	rl := NewRateLimiter(2, time.Minute)
+	p, _ := ParseTrustedProxies("10.0.0.0/8")
+	rl.SetTrustedProxies(p)
+	h := rl.Middleware(tcOKHandler())
+	var last int
+	for _, forged := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"} {
+		req := httptest.NewRequest(http.MethodGet, "/llm.md", nil)
+		req.RemoteAddr = "198.51.100.9:4444"
+		req.Header.Set("X-Forwarded-For", forged)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		last = w.Code
+	}
+	if last != http.StatusTooManyRequests {
+		t.Fatalf("third request: %d, want 429", last)
+	}
+}

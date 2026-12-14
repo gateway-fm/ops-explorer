@@ -70,6 +70,18 @@ func main() {
 		}
 	}
 
+	// RATE_LIMIT_TRUSTED_PROXIES: comma-separated CIDRs (or IPs) of the
+	// proxies in front of the service. When set, X-Forwarded-For is read only
+	// from those peers and walked right to left past them; the hop count
+	// above is then ignored. Unset keeps the hop-count behaviour.
+	trustedProxies, err := publicapi.ParseTrustedProxies(os.Getenv("RATE_LIMIT_TRUSTED_PROXIES"))
+	if err != nil {
+		log.Fatal("RATE_LIMIT_TRUSTED_PROXIES is not valid", "error", err)
+	}
+	if len(trustedProxies) > 0 && os.Getenv("RATE_LIMIT_TRUSTED_HOPS") != "" {
+		log.Warn("RATE_LIMIT_TRUSTED_HOPS is ignored because RATE_LIMIT_TRUSTED_PROXIES is set")
+	}
+
 	database, err := db.New(databaseURL)
 	if err != nil {
 		log.Fatal("failed to connect to database", "error", err)
@@ -104,6 +116,7 @@ func main() {
 
 	server := publicapi.NewServer(dataProvider, nil, chainInfo, port, rateLimit, rateWindow)
 	server.SetTrustedProxyHops(trustedHops)
+	server.SetTrustedProxies(trustedProxies)
 	// Title, currency and link origin of the `/llm.md` pages; the currency also
 	// names the native coin in transaction flow text. All optional.
 	// NETWORK_NAME / NETWORK_CURRENCY are the compose inputs the frontend's
@@ -132,7 +145,7 @@ func main() {
 		cancel()
 	}()
 
-	log.Info("starting public API server", "port", port, "rateLimit", rateLimit, "rateWindow", rateWindow.String(), "trustedHops", trustedHops)
+	log.Info("starting public API server", "port", port, "rateLimit", rateLimit, "rateWindow", rateWindow.String(), "trustedHops", trustedHops, "trustedProxies", len(trustedProxies))
 	if err := server.Start(ctx); err != nil {
 		log.Fatal("server error", "error", err)
 	}

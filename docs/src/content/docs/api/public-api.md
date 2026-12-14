@@ -30,7 +30,8 @@ The public API is available at `http://localhost:8082` by default.
 | `PUBLIC_API_PORT` | `8082` | Port for the public API server |
 | `RATE_LIMIT` | `100` | Maximum requests per time window |
 | `RATE_LIMIT_WINDOW` | `1m` | Rate limit time window (e.g. `1m`, `30s`, `5m`) |
-| `RATE_LIMIT_TRUSTED_HOPS` | `1` | Proxies in front of the API that append to `X-Forwarded-For`. See [Rate limiting](#rate-limiting) |
+| `RATE_LIMIT_TRUSTED_HOPS` | `1` | Proxies in front of the API that append to `X-Forwarded-For`. Ignored when `RATE_LIMIT_TRUSTED_PROXIES` is set. See [Rate limiting](#rate-limiting) |
+| `RATE_LIMIT_TRUSTED_PROXIES` | — | Comma-separated CIDRs (or single IPs) of the proxies in front of the API, for example `10.0.0.0/8,fd00::/8`. When set, `X-Forwarded-For` is read only from these peers. An invalid entry stops the service at startup. See [Rate limiting](#rate-limiting) |
 | `NETWORK_NAME` | — | Chain name in the title of the [Markdown pages](../llm-md/). The Compose files pass the same value the frontend gets as `VITE_NETWORK_NAME` |
 | `NETWORK_CURRENCY` | `ETH` | Native currency shown on the Markdown pages and in transaction flow text (`/api/v1/transactions/{hash}/flow`). The Compose files pass the same value the frontend gets as `VITE_NETWORK_CURRENCY` |
 | `EXPLORER_PUBLIC_URL` | — | Public origin used in Markdown page links. When unset, the request's host is used |
@@ -43,8 +44,21 @@ The public API is available at `http://localhost:8082` by default.
 All requests are rate-limited by client IP address using a sliding window algorithm.
 **Default: 100 requests per minute.**
 
-The client IP comes from `X-Forwarded-For`, counted from the right: the API
-trusts `RATE_LIMIT_TRUSTED_HOPS` proxies (default `1`, an ingress such as an
+The client IP is chosen in one of two ways.
+
+**Trusted proxies (recommended).** With `RATE_LIMIT_TRUSTED_PROXIES` set, the
+API reads `X-Forwarded-For` only when the TCP peer is in one of the listed
+ranges. It then walks the header from the right, skipping entries that are
+trusted proxies too, and uses the first address that is not (the model of
+nginx's `set_real_ip_from` with `real_ip_recursive on`). A caller that reaches
+the API directly is keyed on its own address, whatever it sends, so the API
+can be both published and proxied. List every proxy that appends to the header
+(ingress gateway, frontend nginx, any load balancer in front of them) and
+nothing else: a range that also holds clients lets those clients choose their
+key. No range is trusted by default.
+
+**Hop count (default when no proxies are listed).** The client IP comes from
+`X-Forwarded-For`, counted from the right: the API trusts `RATE_LIMIT_TRUSTED_HOPS` proxies (default `1`, an ingress such as an
 Envoy/Istio gateway or the frontend's nginx) and uses the address the outermost
 one appended. Entries further left are set by the client and are ignored. Set
 `RATE_LIMIT_TRUSTED_HOPS=0` when clients reach the API directly, with no proxy;
@@ -52,11 +66,12 @@ the limiter then uses the TCP peer address. With too high a value, clients can
 choose their own key; with too low a value, every client shares the proxy's
 bucket.
 
-The limiter cannot tell a proxy from a client. If the API is reachable both
-directly and through a proxy, as in the Docker Compose files (port `8082` is
-published for the browser, and the frontend's nginx forwards the Markdown
-pages), a direct caller can send its own `X-Forwarded-For` and choose its key.
-For a public deployment, expose the API only through the proxy.
+In this mode the limiter cannot tell a proxy from a client. If the API is
+reachable both directly and through a proxy, as in the Docker Compose files
+(port `8082` is published for the browser, and the frontend's nginx forwards
+the Markdown pages), a direct caller can send its own `X-Forwarded-For` and
+choose its key. Set `RATE_LIMIT_TRUSTED_PROXIES`, or expose the API only
+through the proxy.
 
 | Response header | Description |
 |--------|-------------|
