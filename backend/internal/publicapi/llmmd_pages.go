@@ -139,8 +139,8 @@ func tokenAmount(raw string, t *types.Token) string {
 }
 
 // tokenMeta looks up token metadata for up to mdMaxTokenMeta distinct
-// addresses, in parallel. Missing or failed lookups are simply absent: a page
-// still renders, with raw amounts.
+// addresses, in parallel. Missing or failed lookups map to nil: a page still
+// renders, with raw amounts, and the flow builder knows not to retry them.
 func (s *Server) tokenMeta(ctx context.Context, addrs []string) map[string]*types.Token {
 	seen := map[string]bool{}
 	var uniq []string
@@ -162,11 +162,14 @@ func (s *Server) tokenMeta(ctx context.Context, addrs []string) map[string]*type
 	for _, a := range uniq {
 		g.Go(func() error {
 			t, err := s.provider.GetToken(gctx, a)
-			if err == nil && t != nil {
-				mu.Lock()
-				out[strings.ToLower(a)] = t
-				mu.Unlock()
+			if err != nil {
+				t = nil
 			}
+			// A nil entry records "looked up, nothing found", so the flow
+			// builder does not read the same token again (see txflow.FromData).
+			mu.Lock()
+			out[strings.ToLower(a)] = t
+			mu.Unlock()
 			return nil
 		})
 	}
@@ -598,7 +601,8 @@ func (s *Server) mdTransaction(ctx context.Context, d *mdDoc, id string, _ url.V
 		)
 	}
 
-	s.mdFlow(ctx, d, txflow.Input{Tx: *tx, Internal: internal, Logs: logs, Transfers: transfers})
+	// meta holds the token lookups made above; the flow reuses them.
+	s.mdFlow(ctx, d, txflow.Input{Tx: *tx, Internal: internal, Logs: logs, Transfers: transfers, Tokens: meta})
 
 	if tx.ServedFromNode {
 		// The block is pruned from the index: these lists are not stored, so an empty

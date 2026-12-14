@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,6 +52,8 @@ type mdProvider struct {
 	holderTotal int64             // token holder total; 0 means 1
 
 	transferOffsets []int // offsets GetTransfersByToken was called with
+
+	tokenCalls atomic.Int32 // GetToken calls
 }
 
 func (p *mdProvider) block() *types.Block {
@@ -174,6 +177,7 @@ func (p *mdProvider) GetTransactionsByAddress(_ context.Context, _ string, _ int
 	return []types.Transaction{*p.tx()}, "c2", nil
 }
 func (p *mdProvider) GetToken(_ context.Context, a string) (*types.Token, error) {
+	p.tokenCalls.Add(1)
 	if a != mdToken {
 		return nil, nil
 	}
@@ -641,5 +645,18 @@ func assertPrunedTxPage(t *testing.T, body string) {
 		if strings.Contains(body, bad) {
 			t.Errorf("body claims %q", bad)
 		}
+	}
+}
+
+// The transaction page looks each token up once: the flow reuses the page's
+// token lookups instead of reading them again.
+func TestLLMMD_TransactionReadsTokensOnce(t *testing.T) {
+	p := &mdProvider{}
+	s := mdServer(p, 100000)
+	if w := mdGet(s, "/tx/"+mdTxHash+"/llm.md"); w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	if n := p.tokenCalls.Load(); n != 1 {
+		t.Errorf("GetToken called %d times, want 1", n)
 	}
 }

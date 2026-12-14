@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"explorer/internal/api"
+	"explorer/internal/api/cache"
 	"explorer/internal/api/indexerclient"
 	"explorer/internal/chaininfo"
 	"explorer/internal/db"
@@ -115,6 +116,20 @@ func main() {
 	if err != nil {
 		log.Fatal("failed to construct indexerclient provider", "error", err)
 	}
+	// The public-api reads the indexer directly, never a caller-scoped
+	// (privacy-mode) provider, so the argument-keyed cache the api uses in
+	// standalone mode is safe here too: contract lookups, stats, the
+	// latest blocks and transactions, and gas prices are read once per TTL
+	// instead of once per request. ENABLE_PROVIDER_CACHE=false turns it off,
+	// as for the api.
+	var provider api.DataProvider = dataProvider
+	if providerCacheEnabled() {
+		// This process never sees a verification happen (the api serves
+		// them), so answers that are not a verified contract live only 30 s:
+		// a new verification shows up here within that, not 5 minutes.
+		provider = cache.NewProvider(dataProvider, cache.WithUnverifiedContractTTL(30*time.Second))
+	}
+	log.Info("provider cache", "enabled", providerCacheEnabled())
 	chainInfo := chaininfo.NewService(rpcClient, 10*time.Minute)
 	// RD-1031 (Option B): surface the privacy-proxy public base URL only as a
 	// hint for the MetaMask setup dialog's jwt-injector --upstream field — NOT
@@ -123,7 +138,7 @@ func main() {
 		chainInfo.SetPrivacyProxyPublicURL(strings.TrimSuffix(publicURL, "/"))
 	}
 
-	server := publicapi.NewServer(dataProvider, nil, chainInfo, port, rateLimit, rateWindow)
+	server := publicapi.NewServer(provider, nil, chainInfo, port, rateLimit, rateWindow)
 	server.SetTrustedProxyHops(trustedHops)
 	server.SetTrustedProxies(trustedProxies)
 	// Title, currency and link origin of the `/llm.md` pages; the currency also
@@ -161,4 +176,18 @@ func main() {
 	if err := server.Start(ctx); err != nil {
 		log.Fatal("server error", "error", err)
 	}
+}
+
+// providerCacheEnabled reads ENABLE_PROVIDER_CACHE: on unless set to a false
+// value, like the api's setting of the same name.
+func providerCacheEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("ENABLE_PROVIDER_CACHE"))
+	if v == "" {
+		return true
+	}
+	on, err := strconv.ParseBool(v)
+	if err != nil {
+		log.Fatal("ENABLE_PROVIDER_CACHE must be true or false", "value", v)
+	}
+	return on
 }

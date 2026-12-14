@@ -131,7 +131,8 @@ const DefaultMaxSteps = 250
 const maxRawItems = 10_000
 
 // Input is everything Build reads. Contracts and Tokens are keyed by lower-case address
-// and may be missing entries: an address without metadata is shown by its short form.
+// and may be missing entries (or nil ones): an address without metadata is shown by its
+// short form.
 type Input struct {
 	// InternalUnavailable is set when the internal calls could not be read, as opposed
 	// to there being none recorded.
