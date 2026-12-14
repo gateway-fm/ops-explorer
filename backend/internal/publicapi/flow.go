@@ -5,6 +5,7 @@ import (
 
 	"explorer/internal/api"
 	"explorer/internal/txflow"
+	"explorer/pkg/log"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -24,7 +25,9 @@ func (s *Server) handleGetTransactionFlow(w http.ResponseWriter, r *http.Request
 			writeError(w, "transaction not found", http.StatusNotFound)
 			return
 		}
-		writeError(w, err.Error(), http.StatusInternalServerError)
+		// A provider error can quote internal URLs: log it redacted, never echo it.
+		log.Error("transaction flow failed", "error", txflow.RedactedError(err))
+		writeError(w, txflow.ErrFlowUnavailable, http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, flow)

@@ -872,3 +872,10 @@ func TestCapitalizeKeepsMultibyteRunes(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactedError(t *testing.T) {
+	err := errors.New(`Get "http://x/v1/tx/0xabababababababababababababababababababababababababababababababab": EOF`)
+	if got := RedactedError(err); strings.Contains(got, "0xabab") {
+		t.Errorf("RedactedError kept the hash: %q", got)
+	}
+}

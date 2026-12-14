@@ -6,6 +6,7 @@ import (
 	"regexp"
 
 	"explorer/internal/txflow"
+	"explorer/pkg/log"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -47,7 +48,10 @@ func (s *Server) handleGetTransactionFlow(w http.ResponseWriter, r *http.Request
 			http.Error(w, "transaction not found", http.StatusNotFound)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		// In privacy mode a provider error can quote the proxy URL, including
+		// the impersonated user and org: log it redacted, never echo it.
+		log.Error("transaction flow failed", "error", txflow.RedactedError(err))
+		http.Error(w, txflow.ErrFlowUnavailable, http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, flow)

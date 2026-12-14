@@ -62,11 +62,7 @@ func Load(ctx context.Context, src Source, hash string, opts Options) (*Flow, er
 			// text either (a transport error quotes the request URL, which carries it).
 			// In privacy mode that URL can also name an impersonated user and their
 			// organisation, so only the error's type is logged there.
-			reason := log.RedactIdentifiers(e.Error())
-			if log.RedactHTTPPaths {
-				reason = fmt.Sprintf("%T", e)
-			}
-			log.Warn("transaction flow: internal calls could not be read", "error", reason)
+			log.Warn("transaction flow: internal calls could not be read", "error", RedactedError(e))
 			in.InternalUnavailable, in.Internal = true, nil
 			return nil
 		}
@@ -87,6 +83,21 @@ func Load(ctx context.Context, src Source, hash string, opts Options) (*Flow, er
 	}
 	return FromData(ctx, src, in, opts), nil
 }
+
+// RedactedError is a provider error in a form safe to log: no address or hash
+// left in its text (a transport error quotes the request URL, which carries
+// them), and, in privacy mode (log.RedactHTTPPaths), only the error's type,
+// since that URL can also name an impersonated user and their organisation.
+func RedactedError(err error) string {
+	if log.RedactHTTPPaths {
+		return fmt.Sprintf("%T", err)
+	}
+	return log.RedactIdentifiers(err.Error())
+}
+
+// ErrFlowUnavailable is the message a /flow handler returns for a data-source
+// failure. The failure itself is logged (RedactedError), never echoed.
+const ErrFlowUnavailable = "the transaction flow could not be read just now; try again in a few seconds"
 
 // FromData builds the flow from a transaction's internal calls, logs and token
 // transfers that the caller has already read (Tx, Internal, Logs, Transfers and
