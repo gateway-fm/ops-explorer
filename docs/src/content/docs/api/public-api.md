@@ -120,7 +120,11 @@ return blocks before this number).
 
 **Query parameters for list:** `page` (int, default 1), `pageSize` (int, default 25, max 100).
 
-`/logs`, `/transfers` and `/internal` return one page of the transaction's rows: `limit` rows (default 50, max 100), as a JSON array. The `X-Next-Cursor` response header carries the cursor of the next page; pass it back as `cursor`. The header is absent on the last page.
+`/logs`, `/transfers` and `/internal` return one page of the transaction's rows, `limit` rows (default 50, max 100), in the same envelope as the other cursor-paged lists: `{"data": [...], "nextCursor": "50", "hasMore": true}`. Pass `nextCursor` back as `cursor` for the next page. On the last page `nextCursor` is absent and `hasMore` is `false`.
+
+:::caution[Breaking change]
+These three endpoints used to return the transaction's whole list as a plain JSON array. They now return one page in the envelope above, so a client that reads the body as an array, or that expects every row in one response, must follow `nextCursor`.
+:::
 
 **Transaction flow.** `/flow` returns `summary`, `participants` (one per address, with a contract name or token symbol when known) and `steps` in execution order. Each step has a `kind` (`call`, `create`, `value_transfer`, `token_transfer`, `event`), `from`, `to`, a decoded `method` and `args` when the contract is verified or the function is a standard token one (otherwise the 4-byte selector or event topic), and `text`, the step in plain words. Identical consecutive steps (the same call with the same input, or the same event with the same data) are merged (`repeat`), and at most 250 steps are returned; when `truncated` is set, `totalSteps` counts every call and event before merging. Decoded `string` and `bytes` values are cut at 256 bytes and then end in `…`. The flow is built from the indexer's stored data, with no trace call, from all of the transaction's rows that `/logs`, `/transfers` and `/internal` page through, up to 5,000 of each (when one of them is cut there, `notes` says so and the summary's counts read "at least"). When the transaction's block is pruned from the index, those rows are gone: `notes` says so, and only the transaction itself is shown. Otherwise, internal calls appear only when the indexer ran with tracing on for that block, and each event is placed inside a call made by or for the contract that emitted it. Its exact position is not recorded, so it is estimated from the order of events and calls.
 

@@ -542,8 +542,8 @@ async function fetchAPI<T>(endpoint: string, options?: RequestInit, impersonatio
   return res.json();
 }
 
-// A page of a list whose endpoint returns a plain array and puts the cursor of
-// the next page in the X-Next-Cursor header (absent on the last page).
+// One page of a transaction's list. The endpoint answers in the shared
+// PaginatedResponse envelope (RD-1149); nextCursor is absent on the last page.
 export interface ListPage<T> {
   items: T[];
   nextCursor: string | null;
@@ -558,7 +558,8 @@ async function fetchListPage<T>(endpoint: string, cursor?: string | null): Promi
   if (!res.ok) {
     throw new Error(`API error: ${res.status}`);
   }
-  return { items: await res.json(), nextCursor: res.headers.get('X-Next-Cursor') || null };
+  const page: PaginatedResponse<T> = await res.json();
+  return { items: page.data ?? [], nextCursor: page.nextCursor || null };
 }
 
 export const api = {

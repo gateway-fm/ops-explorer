@@ -54,25 +54,25 @@ func buildPaths() map[string]any {
 			}, ref("Transaction")),
 		},
 		"/transactions/{hash}/logs": map[string]any{
-			"get": endpoint("Get transaction logs", "Returns event logs for a transaction, one page at a time. The X-Next-Cursor response header carries the cursor of the next page and is absent on the last page.", []param{
+			"get": endpoint("Get transaction logs", "Returns event logs for a transaction, one page at a time, in the paginated envelope: nextCursor carries the cursor of the next page and is absent on the last page (hasMore is then false).", []param{
 				pathParam("hash", "string", "Transaction hash"),
 				queryParam("limit", "integer", "Rows per page (default 50, max 100)", false),
-				queryParam("cursor", "string", "The X-Next-Cursor response header of the previous page", false),
-			}, arrayOf(ref("Log"))),
+				queryParam("cursor", "string", "nextCursor from the previous page", false),
+			}, cursorPaginatedSchema(ref("Log"))),
 		},
 		"/transactions/{hash}/transfers": map[string]any{
-			"get": endpoint("Get transaction transfers", "Returns token transfers in a transaction, one page at a time. The X-Next-Cursor response header carries the cursor of the next page and is absent on the last page.", []param{
+			"get": endpoint("Get transaction transfers", "Returns token transfers in a transaction, one page at a time, in the paginated envelope: nextCursor carries the cursor of the next page and is absent on the last page (hasMore is then false).", []param{
 				pathParam("hash", "string", "Transaction hash"),
 				queryParam("limit", "integer", "Rows per page (default 50, max 100)", false),
-				queryParam("cursor", "string", "The X-Next-Cursor response header of the previous page", false),
-			}, arrayOf(ref("TokenTransfer"))),
+				queryParam("cursor", "string", "nextCursor from the previous page", false),
+			}, cursorPaginatedSchema(ref("TokenTransfer"))),
 		},
 		"/transactions/{hash}/internal": map[string]any{
-			"get": endpoint("Get internal transactions", "Returns internal transactions for a transaction, one page at a time. The X-Next-Cursor response header carries the cursor of the next page and is absent on the last page.", []param{
+			"get": endpoint("Get internal transactions", "Returns internal transactions for a transaction, one page at a time, in the paginated envelope: nextCursor carries the cursor of the next page and is absent on the last page (hasMore is then false).", []param{
 				pathParam("hash", "string", "Transaction hash"),
 				queryParam("limit", "integer", "Rows per page (default 50, max 100)", false),
-				queryParam("cursor", "string", "The X-Next-Cursor response header of the previous page", false),
-			}, arrayOf(ref("InternalTransaction"))),
+				queryParam("cursor", "string", "nextCursor from the previous page", false),
+			}, cursorPaginatedSchema(ref("InternalTransaction"))),
 		},
 		"/transactions/{hash}/flow": map[string]any{
 			"get": endpoint("Get transaction flow", "Returns the transaction as ordered plain-language steps: calls, native and token transfers, and events. Built from the indexer's stored data, with no trace call; capped at 250 steps. When the transaction's block is pruned from the index, notes says steps may be missing.", []param{

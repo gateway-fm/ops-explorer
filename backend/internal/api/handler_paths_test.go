@@ -377,7 +377,10 @@ func TestHandlers_NilSliceMarshalsAsEmptyArray(t *testing.T) {
 	t.Run("transaction-logs", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.handleGetTransactionLogs(w, hpChiReq(http.MethodGet, "/api/transactions/0xabc/logs", map[string]string{"hash": "0xabc"}))
-		assertJSONArrayNotNull(t, w)
+		// Paged in the PaginatedResponse envelope: data must be [], not null.
+		if body := strings.TrimSpace(w.Body.String()); w.Code != http.StatusOK || body != `{"data":[],"hasMore":false}` {
+			t.Fatalf("status %d, body %s; want 200 with an empty data array", w.Code, body)
+		}
 	})
 }
 

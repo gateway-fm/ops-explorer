@@ -25,8 +25,8 @@ describe('TransactionDetail', () => {
       cursors?.push(cursor);
       const start = cursor ? Number(cursor) : 0;
       const end = Math.min(start + 50, rows.length);
-      const headers: Record<string, string> = end < rows.length ? { 'X-Next-Cursor': String(end) } : {};
-      return HttpResponse.json(rows.slice(start, end), { headers });
+      const more = end < rows.length;
+      return HttpResponse.json({ data: rows.slice(start, end), hasMore: more, ...(more ? { nextCursor: String(end) } : {}) });
     };
   }
 

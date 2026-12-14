@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"explorer/internal/types"
 )
 
 func TestPageLocally(t *testing.T) {
@@ -54,7 +56,7 @@ func TestTxScopedPageParams(t *testing.T) {
 }
 
 // In privacy mode the proxy returns a transaction's lists whole; the BFF still
-// answers one page at a time, with the next cursor in X-Next-Cursor.
+// answers one page at a time, in the PaginatedResponse envelope.
 func TestPrivacyTxListsArePagedLocally(t *testing.T) {
 	const total = 120
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -102,13 +104,16 @@ func TestPrivacyTxListsArePagedLocally(t *testing.T) {
 			if c.status != 200 {
 				continue
 			}
-			var rows []json.RawMessage
-			if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
-				t.Fatalf("%s%s: body is not an array: %v", name, c.query, err)
+			var page types.PaginatedResponse[json.RawMessage]
+			if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+				t.Fatalf("%s%s: body is not a paginated envelope: %v", name, c.query, err)
 			}
-			next, has := w.Header()[NextCursorHeader]
-			if len(rows) != c.rows || (c.next == "") == has || (has && next[0] != c.next) {
-				t.Errorf("%s%s: %d rows, next %v; want %d rows, next %q", name, c.query, len(rows), next, c.rows, c.next)
+			next := ""
+			if page.NextCursor != nil {
+				next = *page.NextCursor
+			}
+			if len(page.Data) != c.rows || next != c.next || page.HasMore != (c.next != "") {
+				t.Errorf("%s%s: %d rows, next %q, hasMore %v; want %d rows, next %q", name, c.query, len(page.Data), next, page.HasMore, c.rows, c.next)
 			}
 		}
 	}

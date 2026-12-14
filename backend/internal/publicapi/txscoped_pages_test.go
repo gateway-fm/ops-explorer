@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -51,26 +50,28 @@ func TestTransactionLogsArePaged(t *testing.T) {
 		{query: "?limit=500", rows: 100, limit: 100, next: "100"},
 	} {
 		w := tcReq(s, "/api/v1/transactions/0xabc/logs"+c.query, "198.51.100.20:1")
-		var logs []types.Log
-		if err := json.Unmarshal(w.Body.Bytes(), &logs); err != nil || w.Code != http.StatusOK {
+		var page types.PaginatedResponse[types.Log]
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || w.Code != http.StatusOK {
 			t.Fatalf("%q: status %d, body %s", c.query, w.Code, w.Body)
 		}
-		next, has := w.Header()[api.NextCursorHeader]
-		if len(logs) != c.rows || p.limits[len(p.limits)-1] != c.limit || (c.next == "") == has || (has && next[0] != c.next) {
-			t.Errorf("%q: %d rows, limit %d, next %v; want %d rows, limit %d, next %q",
-				c.query, len(logs), p.limits[len(p.limits)-1], next, c.rows, c.limit, c.next)
+		next := ""
+		if page.NextCursor != nil {
+			next = *page.NextCursor
+		}
+		if len(page.Data) != c.rows || p.limits[len(p.limits)-1] != c.limit || next != c.next || page.HasMore != (c.next != "") {
+			t.Errorf("%q: %d rows, limit %d, next %q, hasMore %v; want %d rows, limit %d, next %q",
+				c.query, len(page.Data), p.limits[len(p.limits)-1], next, page.HasMore, c.rows, c.limit, c.next)
+		}
+		if w.Header().Get("X-Next-Cursor") != "" {
+			t.Errorf("%q: X-Next-Cursor header set; the cursor belongs in the body", c.query)
 		}
 	}
 }
 
-// Browser clients on other origins can read the next cursor.
-func TestCORSExposesNextCursor(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/transactions/0xabc/logs", nil)
-	req.RemoteAddr = "198.51.100.21:1"
-	req.Header.Set("Origin", "https://wallet.example")
-	w := httptest.NewRecorder()
-	tcServer(&pagedLogsProvider{total: 120}).router.ServeHTTP(w, req)
-	if got := w.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(got, api.NextCursorHeader) {
-		t.Errorf("Access-Control-Expose-Headers = %q, want it to list %s", got, api.NextCursorHeader)
+// An empty list is an empty data array, not null, with hasMore false.
+func TestTransactionLogsEmptyPage(t *testing.T) {
+	w := tcReq(tcServer(&pagedLogsProvider{total: 0}), "/api/v1/transactions/0xabc/logs", "198.51.100.21:1")
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"data":[],"hasMore":false}` {
+		t.Errorf("status %d, body %s; want 200 {\"data\":[],\"hasMore\":false}", w.Code, w.Body)
 	}
 }

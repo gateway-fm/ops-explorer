@@ -136,11 +136,13 @@ const endpointGroups: EndpointGroup[] = [
         params: [
           { name: 'hash', type: 'string', required: true, description: 'Transaction hash, 0x-prefixed (path parameter).' },
           { name: 'limit', type: 'integer', required: false, description: 'Rows per page. Default 50, max 100.' },
-          { name: 'cursor', type: 'string', required: false, description: 'The X-Next-Cursor response header of the previous page. The header is absent on the last page.' },
+          { name: 'cursor', type: 'string', required: false, description: 'nextCursor from the previous page. It is absent on the last page (hasMore is then false).' },
         ],
-        exampleResponse: [
-          { logIndex: 0, address: '0xabc...', topics: ['0xddf...'], data: '0x...' },
-        ],
+        exampleResponse: {
+          data: [{ logIndex: 0, address: '0xabc...', topics: ['0xddf...'], data: '0x...' }],
+          nextCursor: '50',
+          hasMore: true,
+        },
       },
       {
         method: 'GET',
@@ -149,11 +151,12 @@ const endpointGroups: EndpointGroup[] = [
         params: [
           { name: 'hash', type: 'string', required: true, description: 'Transaction hash, 0x-prefixed (path parameter).' },
           { name: 'limit', type: 'integer', required: false, description: 'Rows per page. Default 50, max 100.' },
-          { name: 'cursor', type: 'string', required: false, description: 'The X-Next-Cursor response header of the previous page. The header is absent on the last page.' },
+          { name: 'cursor', type: 'string', required: false, description: 'nextCursor from the previous page. It is absent on the last page (hasMore is then false).' },
         ],
-        exampleResponse: [
-          { from: '0x1234...', to: '0x5678...', value: '1000000', tokenAddress: '0xtoken...' },
-        ],
+        exampleResponse: {
+          data: [{ from: '0x1234...', to: '0x5678...', value: '1000000', tokenAddress: '0xtoken...' }],
+          hasMore: false,
+        },
       },
       {
         method: 'GET',
@@ -162,11 +165,12 @@ const endpointGroups: EndpointGroup[] = [
         params: [
           { name: 'hash', type: 'string', required: true, description: 'Transaction hash, 0x-prefixed (path parameter).' },
           { name: 'limit', type: 'integer', required: false, description: 'Rows per page. Default 50, max 100.' },
-          { name: 'cursor', type: 'string', required: false, description: 'The X-Next-Cursor response header of the previous page. The header is absent on the last page.' },
+          { name: 'cursor', type: 'string', required: false, description: 'nextCursor from the previous page. It is absent on the last page (hasMore is then false).' },
         ],
-        exampleResponse: [
-          { from: '0x1234...', to: '0x5678...', value: '500000000000000000', type: 'CALL' },
-        ],
+        exampleResponse: {
+          data: [{ from: '0x1234...', to: '0x5678...', value: '500000000000000000', type: 'CALL' }],
+          hasMore: false,
+        },
       },
       {
         method: 'GET',

@@ -384,7 +384,6 @@ func (s *Server) setupRoutes() {
 		AllowOriginFunc:  s.corsAllowOriginFunc(),
 		AllowedMethods:   []string{"GET", "POST", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Content-Type", "Cookie"},
-		ExposedHeaders:   []string{NextCursorHeader},
 		AllowCredentials: true,
 	}
 	c := cors.New(corsOpts)

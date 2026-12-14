@@ -653,8 +653,7 @@ func (s *Server) handleGetTransactionTransfers(w http.ResponseWriter, r *http.Re
 		transfers = []types.TokenTransfer{}
 	}
 
-	SetNextCursor(w, next)
-	writeJSON(w, transfers)
+	writeJSON(w, cursorPage(transfers, next))
 }
 
 func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request) {
@@ -674,8 +673,7 @@ func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request
 		logs = []types.Log{}
 	}
 
-	SetNextCursor(w, next)
-	writeJSON(w, logs)
+	writeJSON(w, cursorPage(logs, next))
 }
 
 func (s *Server) handleGetAccounts(w http.ResponseWriter, r *http.Request) {
@@ -1280,8 +1278,7 @@ func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.
 		internalTxs = []types.InternalTransaction{}
 	}
 
-	SetNextCursor(w, next)
-	writeJSON(w, internalTxs)
+	writeJSON(w, cursorPage(internalTxs, next))
 }
 
 func (s *Server) handleGetAddressInternalTxs(w http.ResponseWriter, r *http.Request) {
