@@ -42,7 +42,13 @@ services:
       - default
       - privacy-proxy
 
+  # The public-api refuses AGENT_ENDPOINTS=true when PRIVACY_MODE is set: it
+  # reads the indexer directly, past the Open Privacy Suite. Off by default
+  # here, so the base file's local default does not stop it.
   public-api:
+    environment:
+      PRIVACY_MODE: "true"
+      AGENT_ENDPOINTS: ${AGENT_ENDPOINTS:-false}
     networks:
       - default
       - privacy-proxy

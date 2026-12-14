@@ -93,7 +93,9 @@ is configured.
    `printf '%s' "$KEY" | sha256sum | cut -d' ' -f1` (macOS: `shasum -a 256` in
    place of `sha256sum`). The public API refuses to start on a value that is not
    a digest.
-3. Set `MCP_API_KEY_SHA256` on the public API to the digests, comma-separated. The
+3. Set `MCP_API_KEY_SHA256` on the public API to the digests, comma-separated,
+   and `AGENT_ENDPOINTS=true` (without it `/mcp` answers `404`, keys or not; it is
+   refused in privacy mode). The
    service never sees the keys themselves, so a leaked configuration is not a
    usable key.
 4. To revoke a key, remove its digest and restart (or let the secret sync roll) the

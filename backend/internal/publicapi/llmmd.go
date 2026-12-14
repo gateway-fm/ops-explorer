@@ -55,18 +55,17 @@ func (s *Server) SetSiteInfo(si SiteInfo) {
 // without one); q is the request query.
 type mdPageFunc func(ctx context.Context, d *mdDoc, id string, q url.Values) error
 
-func (s *Server) setupMarkdownRoutes() {
-	s.router.Get("/llms.txt", s.handleLLMsTxt)
-	s.router.Get("/llm.md", s.mdHandler(s.mdHome))
-	s.router.Get("/blocks/llm.md", s.mdHandler(s.mdBlocks))
-	s.router.Get("/block/{id}/llm.md", s.mdHandler(s.mdBlock))
-	s.router.Get("/transactions/llm.md", s.mdHandler(s.mdTransactions))
-	s.router.Get("/tx/{id}/llm.md", s.mdHandler(s.mdTransaction))
-	s.router.Get("/address/{id}/llm.md", s.mdHandler(s.mdAddress))
-	s.router.Get("/tokens/llm.md", s.mdHandler(s.mdTokens))
-	s.router.Get("/token/{id}/llm.md", s.mdHandler(s.mdToken))
-	s.router.Get("/stats/llm.md", s.mdHandler(s.mdStats))
-	s.router.NotFound(s.handleNotFound)
+func (s *Server) setupMarkdownRoutes(r chi.Router) {
+	r.Get("/llms.txt", s.handleLLMsTxt)
+	r.Get("/llm.md", s.mdHandler(s.mdHome))
+	r.Get("/blocks/llm.md", s.mdHandler(s.mdBlocks))
+	r.Get("/block/{id}/llm.md", s.mdHandler(s.mdBlock))
+	r.Get("/transactions/llm.md", s.mdHandler(s.mdTransactions))
+	r.Get("/tx/{id}/llm.md", s.mdHandler(s.mdTransaction))
+	r.Get("/address/{id}/llm.md", s.mdHandler(s.mdAddress))
+	r.Get("/tokens/llm.md", s.mdHandler(s.mdTokens))
+	r.Get("/token/{id}/llm.md", s.mdHandler(s.mdToken))
+	r.Get("/stats/llm.md", s.mdHandler(s.mdStats))
 }
 
 func (s *Server) mdHandler(page mdPageFunc) http.HandlerFunc {
@@ -124,7 +123,7 @@ func expectedMDError(err error) *mdError {
 // handleNotFound answers unknown `…/llm.md` and `…/llms.txt` paths with a
 // Markdown 404, and everything else with the plain default 404.
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
-	if strings.HasSuffix(r.URL.Path, "/llm.md") || strings.HasSuffix(r.URL.Path, "/llms.txt") {
+	if s.agentEndpoints && strings.HasSuffix(r.URL.Path, "/llm.md") || strings.HasSuffix(r.URL.Path, "/llms.txt") {
 		s.writeMDError(w, r, newMDDoc(s.baseURL(r)), mdNotFound("There is no explorer page at `"+mdCodeSpan(r.URL.Path)+"`."))
 		return
 	}

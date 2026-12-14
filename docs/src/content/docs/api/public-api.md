@@ -35,7 +35,8 @@ The public API is available at `http://localhost:8082` by default.
 | `NETWORK_NAME` | — | Chain name in the title of the [Markdown pages](../llm-md/). The Compose files pass the same value the frontend gets as `VITE_NETWORK_NAME` |
 | `NETWORK_CURRENCY` | `ETH` | Native currency shown on the Markdown pages and in transaction flow text (`/api/v1/transactions/{hash}/flow`). The Compose files pass the same value the frontend gets as `VITE_NETWORK_CURRENCY` |
 | `EXPLORER_PUBLIC_URL` | — | Public origin used in Markdown page links. When unset, the request's host is used |
-| `MCP_API_KEY_SHA256` | — | SHA-256 hex digests of the API keys the [MCP server](../mcp/) accepts, comma-separated. Unset = `/mcp` is off |
+| `AGENT_ENDPOINTS` | `false` | `true` serves the [Markdown pages](../llm-md/) (`/llm.md`, `/llms.txt`) and the [MCP server](../mcp/) (`/mcp`). Otherwise those paths answer `404`. Any other value, or `true` in privacy mode (`PRIVACY_MODE` set to anything but `false`, or `PRIVACY_PROXY_URL` set), stops the service at startup |
+| `MCP_API_KEY_SHA256` | — | SHA-256 hex digests of the API keys the [MCP server](../mcp/) accepts, comma-separated. Unset = `/mcp` is off. Needs `AGENT_ENDPOINTS=true` |
 | `DATABASE_URL` | — | PostgreSQL connection string |
 | `RPC_URL` | — | Ethereum JSON-RPC endpoint |
 

@@ -64,6 +64,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 func mcpTestServer(t *testing.T, p api.DataProvider, limit int, publicURL string) (*Server, *httptest.Server) {
 	t.Helper()
 	s := NewServer(p, nil, nil, 0, limit, time.Minute)
+	s.SetAgentEndpoints(true)
 	s.SetSiteInfo(SiteInfo{NetworkName: "Example Testnet", CurrencySymbol: "tEX", PublicURL: publicURL})
 	if err := s.SetMCPKeyHashes(mcpKeyHash("other-key") + ", " + strings.ToUpper(mcpKeyHash(mcpTestKey))); err != nil {
 		t.Fatal(err)
@@ -296,6 +297,7 @@ func TestMCP_RequiresKey(t *testing.T) {
 
 func TestMCP_OffWithoutKeys(t *testing.T) {
 	s := NewServer(&mdProvider{}, nil, nil, 0, 1000, time.Minute)
+	s.SetAgentEndpoints(true)
 	if s.MCPEnabled() {
 		t.Fatal("MCP enabled with no keys")
 	}
@@ -308,6 +310,7 @@ func TestMCP_OffWithoutKeys(t *testing.T) {
 
 func TestMCP_KeyHashParsing(t *testing.T) {
 	s := NewServer(&mdProvider{}, nil, nil, 0, 1000, time.Minute)
+	s.SetAgentEndpoints(true)
 	if err := s.SetMCPKeyHashes(" , "); err != nil || s.MCPEnabled() {
 		t.Errorf("blank list: err=%v enabled=%v", err, s.MCPEnabled())
 	}

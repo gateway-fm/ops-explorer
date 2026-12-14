@@ -82,6 +82,15 @@ func main() {
 		log.Warn("RATE_LIMIT_TRUSTED_HOPS is ignored because RATE_LIMIT_TRUSTED_PROXIES is set")
 	}
 
+	// Agent endpoints (/llm.md pages, /llms.txt, /mcp): off unless
+	// AGENT_ENDPOINTS=true, and refused in privacy mode (PRIVACY_MODE or
+	// PRIVACY_PROXY_URL set), since this service reads the indexer directly.
+	// The frontend's nginx applies the same switch in front of it.
+	agentEndpoints, err := publicapi.AgentEndpointsFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatal("refusing to start", "error", err)
+	}
+
 	database, err := db.New(databaseURL)
 	if err != nil {
 		log.Fatal("failed to connect to database", "error", err)
@@ -127,8 +136,11 @@ func main() {
 		CurrencySymbol: os.Getenv("NETWORK_CURRENCY"),
 		PublicURL:      os.Getenv("EXPLORER_PUBLIC_URL"),
 	})
+	server.SetAgentEndpoints(agentEndpoints)
+	log.Info("agent endpoints", "enabled", agentEndpoints)
 	// MCP server at /mcp: comma-separated SHA-256 hex digests of the accepted
-	// API keys. Unset = /mcp is off. The keys themselves are never configured.
+	// API keys. Unset (or AGENT_ENDPOINTS off) = /mcp is off. The keys
+	// themselves are never configured.
 	if err := server.SetMCPKeyHashes(os.Getenv("MCP_API_KEY_SHA256")); err != nil {
 		log.Fatal("MCP_API_KEY_SHA256 is not valid", "error", err)
 	}

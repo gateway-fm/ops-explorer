@@ -87,7 +87,7 @@ The frontend image's nginx also reads these at startup:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `AGENT_ENDPOINTS` | `false` | `true` proxies the [Markdown pages](../../api/llm-md/) (`/llm.md`, `/llms.txt`) and the [MCP server](../../api/mcp/) (`/mcp`) to the public API. Otherwise those paths answer `404`. Any other value stops the container. |
+| `AGENT_ENDPOINTS` | `false` | `true` proxies the [Markdown pages](../../api/llm-md/) (`/llm.md`, `/llms.txt`) and the [MCP server](../../api/mcp/) (`/mcp`) to the public API. Otherwise those paths answer `404`. Any other value stops the container. The public API has its own `AGENT_ENDPOINTS` switch (see [Public API configuration](../../api/public-api/#configuration)); set both to serve these paths. |
 | `PRIVACY_MODE` | `false` | Set by `docker-compose.privacy.yml`. Any value other than `false`, or `VITE_PRIVACY_MODE=true`, makes `AGENT_ENDPOINTS=true` a startup error: the public API reads the indexer directly, past the Open Privacy Suite. |
 
 :::caution[Wallets in privacy mode]

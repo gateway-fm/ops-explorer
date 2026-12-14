@@ -2,9 +2,11 @@ package publicapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
 
 	"explorer/internal/api"
@@ -25,6 +27,9 @@ type Server struct {
 	router      *chi.Mux
 	site        SiteInfo
 	mcpKeys     [][]byte // SHA-256 digests of the accepted MCP keys
+	// agentEndpoints turns on /llm.md, /llms.txt and /mcp (AGENT_ENDPOINTS).
+	// Off by default: those paths answer 404 until it is set.
+	agentEndpoints bool
 }
 
 // NewServer creates a new public API server. The gasTracker parameter
@@ -62,9 +67,14 @@ func (s *Server) setupRoutes() {
 	s.router.Use(s.rateLimiter.Middleware)
 
 	s.router.Get("/health", s.handleHealthCheck)
-	s.setupMarkdownRoutes()
-	// MCP for AI agents: API key required, 404 while no key is configured.
-	s.router.Handle("/mcp", s.mcpHandler())
+	// Agent endpoints: 404 unless AGENT_ENDPOINTS=true (SetAgentEndpoints).
+	s.router.Group(func(r chi.Router) {
+		r.Use(s.requireAgentEndpoints)
+		s.setupMarkdownRoutes(r)
+		// MCP for AI agents: API key required, 404 while no key is configured.
+		r.Handle("/mcp", s.mcpHandler())
+	})
+	s.router.NotFound(s.handleNotFound)
 	s.router.Get("/version", s.handleVersion)
 
 	s.router.Route("/api/v1", func(r chi.Router) {
@@ -133,6 +143,48 @@ func (s *Server) SetTrustedProxyHops(n int) { s.rateLimiter.SetTrustedHops(n) }
 // SetTrustedProxies sets the proxy prefixes whose X-Forwarded-For entries the
 // rate limiter trusts. A non-empty list replaces the hop count.
 func (s *Server) SetTrustedProxies(p []netip.Prefix) { s.rateLimiter.SetTrustedProxies(p) }
+
+// SetAgentEndpoints turns the agent endpoints (/llm.md pages, /llms.txt and
+// /mcp) on or off. Off by default. Call before serving; see
+// AgentEndpointsFromEnv for the startup checks.
+func (s *Server) SetAgentEndpoints(on bool) { s.agentEndpoints = on }
+
+// AgentEndpointsEnabled reports whether the agent endpoints are served.
+func (s *Server) AgentEndpointsEnabled() bool { return s.agentEndpoints }
+
+// requireAgentEndpoints answers 404 while the agent endpoints are off, the
+// same answer as a path that does not exist.
+func (s *Server) requireAgentEndpoints(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.agentEndpoints {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// AgentEndpointsFromEnv reads AGENT_ENDPOINTS ("true" or "false", unset =
+// false). It refuses "true" in privacy mode (PRIVACY_MODE set to anything but
+// "false", or PRIVACY_PROXY_URL set): the public-api reads the indexer
+// directly, past the Open Privacy Suite, so serving these pages there would
+// bypass redaction. Same rule as the frontend image's entrypoint.
+func AgentEndpointsFromEnv(getenv func(string) string) (bool, error) {
+	switch v := strings.TrimSpace(getenv("AGENT_ENDPOINTS")); v {
+	case "", "false":
+		return false, nil
+	case "true":
+	default:
+		return false, fmt.Errorf("AGENT_ENDPOINTS must be true or false, got %q", v)
+	}
+	if pm := strings.TrimSpace(getenv("PRIVACY_MODE")); pm != "" && pm != "false" {
+		return false, fmt.Errorf("AGENT_ENDPOINTS=true is not allowed in privacy mode (PRIVACY_MODE=%s)", pm)
+	}
+	if strings.TrimSpace(getenv("PRIVACY_PROXY_URL")) != "" {
+		return false, errors.New("AGENT_ENDPOINTS=true is not allowed in privacy mode (PRIVACY_PROXY_URL is set)")
+	}
+	return true, nil
+}
 
 // Start starts the HTTP server, blocking until the context is cancelled.
 func (s *Server) Start(ctx context.Context) error {

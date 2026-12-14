@@ -234,6 +234,7 @@ func (p *mdProvider) GetGasPrices(context.Context, int) (*uint64, *uint64, *uint
 
 func mdServer(p api.DataProvider, limit int) *Server {
 	s := NewServer(p, nil, nil, 0, limit, time.Minute)
+	s.SetAgentEndpoints(true)
 	s.SetSiteInfo(SiteInfo{NetworkName: "Example Testnet", CurrencySymbol: "tEX", PublicURL: "https://explorer.example/"})
 	return s
 }
