@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"explorer/internal/txflow"
@@ -274,6 +276,10 @@ const mdStatsUnavailable = "Network totals are unavailable right now."
 // and logs when its block is pruned from the index.
 const mdPrunedList = "Not available: this transaction's block is no longer kept in the explorer's index."
 
+// mdHistoryPrunedLists heads a transaction's lists when one of them ended at
+// history the index has pruned (types.ErrHistoryPruned).
+const mdHistoryPrunedLists = "Part of this transaction's history is no longer kept in the explorer's index (older history is pruned), so the token transfers, internal transactions and logs below may be incomplete."
+
 // statsFields lists the chain totals the explorer's stat tiles show. A value
 // the source marks unavailable carries a zero placeholder, so it reads
 // "Unavailable" rather than a count.
@@ -524,16 +530,29 @@ func (s *Server) mdTransaction(ctx context.Context, d *mdDoc, id string, _ url.V
 		logs      []types.Log
 		deposit   *types.OPDeposit
 	)
+	// A list the indexer pruned part of ends there: keep what was read and
+	// say the lists are incomplete (types.ErrHistoryPruned).
+	var pruned atomic.Bool
+	keepPruned := func(err error) error {
+		if errors.Is(err, types.ErrHistoryPruned) {
+			pruned.Store(true)
+			return nil
+		}
+		return err
+	}
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() (err error) {
 		transfers, err = s.provider.GetAllTransfersByTransaction(gctx, tx.Hash)
-		return err
+		return keepPruned(err)
 	})
 	g.Go(func() (err error) {
 		internal, err = s.provider.GetAllInternalTransactionsByTx(gctx, tx.Hash)
-		return err
+		return keepPruned(err)
 	})
-	g.Go(func() (err error) { logs, err = s.provider.GetAllLogsByTransaction(gctx, tx.Hash); return err })
+	g.Go(func() (err error) {
+		logs, err = s.provider.GetAllLogsByTransaction(gctx, tx.Hash)
+		return keepPruned(err)
+	})
 	if tx.TxType == types.TxTypeDeposit {
 		g.Go(func() error {
 			// Same as the JSON API: deposit details are optional extras.
@@ -621,7 +640,7 @@ func (s *Server) mdTransaction(ctx context.Context, d *mdDoc, id string, _ url.V
 	}
 
 	// meta holds the token lookups made above; the flow reuses them.
-	s.mdFlow(ctx, d, txflow.Input{Tx: *tx, Internal: internal, Logs: logs, Transfers: transfers, Tokens: meta})
+	s.mdFlow(ctx, d, txflow.Input{Tx: *tx, Internal: internal, Logs: logs, Transfers: transfers, Tokens: meta, HistoryPruned: pruned.Load()})
 
 	if tx.ServedFromNode {
 		// The block is pruned from the index: these lists are not stored, so an empty
@@ -631,6 +650,9 @@ func (s *Server) mdTransaction(ctx context.Context, d *mdDoc, id string, _ url.V
 			d.para(mdPrunedList)
 		}
 	} else {
+		if pruned.Load() {
+			d.para("> " + mdHistoryPrunedLists)
+		}
 		s.mdTxLists(d, transfers, internal, logs, meta)
 	}
 

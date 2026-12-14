@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"errors"
 	"math/big"
 	"strings"
 	"time"
@@ -194,6 +195,13 @@ type Log struct {
 // calls) read for a single transaction; past it a transaction is shown in part.
 const MaxTxScopedRows = 5000
 
+// ErrHistoryPruned reports that a read reached history the indexer has pruned
+// (PRUNE_RETAIN_BLOCKS): gRPC OutOfRange / HISTORY_PRUNED. It is the end of the
+// history that can be read, not a failure. A whole-list read (GetAll*) returns
+// the rows it read before reaching it together with an error wrapping this; a
+// page read returns no rows and no next cursor with it.
+var ErrHistoryPruned = errors.New("history pruned from the index")
+
 // TxScopedPageSize is the default page of a transaction's logs, token transfers
 // or internal calls on the JSON APIs; TxScopedMaxPageSize caps a requested page.
 const (
@@ -285,6 +293,10 @@ type PaginatedResponse[T any] struct {
 	NextCursor  *string                   `json:"nextCursor,omitempty"`
 	HasMore     bool                      `json:"hasMore"`
 	AddressInfo map[string]RowAddressInfo `json:"addressInfo,omitempty"`
+	// HistoryPruned is set when the list ends because the indexer pruned the
+	// rest of its history (ErrHistoryPruned): HasMore is false, and rows that
+	// were not read are gone, not absent.
+	HistoryPruned bool `json:"historyPruned,omitempty"`
 }
 
 type OffsetPaginatedResponse[T any] struct {

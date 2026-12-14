@@ -208,6 +208,28 @@ describe('TransactionDetail', () => {
     expect(screen.queryByTestId('logs-show-more-error')).not.toBeInTheDocument();
   });
 
+  it('ends a list where the index pruned its history, and says so', async () => {
+    const page = paged(manyLogs(70));
+    server.use(
+      http.get(`${API}/transactions/${hash}/logs`, (info) => {
+        if (new URL(info.request.url).searchParams.get('cursor')) {
+          return HttpResponse.json({ data: [], hasMore: false, historyPruned: true });
+        }
+        return page(info);
+      }),
+      ...txEndpoints(),
+      noContract(),
+    );
+    mount();
+    await userEvent.click(await screen.findByTestId('tab-logs'));
+    await waitFor(() => expect(screen.getAllByTestId('log-card')).toHaveLength(50));
+    expect(screen.queryByTestId('logs-show-more-pruned')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('logs-show-more'));
+    await waitFor(() => expect(screen.getByTestId('logs-show-more-pruned')).toBeInTheDocument());
+    expect(screen.queryByTestId('logs-show-more')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('log-card')).toHaveLength(50);
+  });
+
   it('starts the next transaction on one page again', async () => {
     const other = '0x' + 'b'.repeat(64);
     function GoToOther() {

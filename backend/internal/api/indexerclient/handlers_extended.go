@@ -24,6 +24,7 @@ package indexerclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -127,13 +128,43 @@ const (
 	maxTxScopedRows  = types.MaxTxScopedRows
 )
 
+// historyPrunedReason is the ErrorInfo reason the indexer puts on the
+// OutOfRange status it returns when a read reaches pruned history.
+const historyPrunedReason = "HISTORY_PRUNED"
+
+// asHistoryPruned turns the indexer's OutOfRange / HISTORY_PRUNED status into
+// an error wrapping types.ErrHistoryPruned, and returns any other error as is.
+// An OutOfRange without an ErrorInfo also counts: the indexer sends it bare
+// when it cannot attach the details.
+func asHistoryPruned(err error) error {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.OutOfRange {
+		return err
+	}
+	for _, d := range st.Details() {
+		if info, ok := d.(interface{ GetReason() string }); ok && info.GetReason() != historyPrunedReason {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: %s", types.ErrHistoryPruned, st.Message())
+}
+
 // collectTxScoped reads pages until the cursor ends or maxTxScopedRows rows are read.
+// When the indexer has pruned the rest of the list (its last cursor, or an empty
+// page, answers HISTORY_PRUNED), it returns the rows read so far together with an
+// error wrapping types.ErrHistoryPruned.
 func collectTxScoped[T any](fetch func(page *indexerv1.PageRequest) ([]T, string, error)) ([]T, error) {
 	var out []T
 	cursor := ""
 	for {
 		rows, next, err := fetch(&indexerv1.PageRequest{PageSize: txScopedPageSize, Cursor: cursor})
 		if err != nil {
+			if err = asHistoryPruned(err); errors.Is(err, types.ErrHistoryPruned) {
+				if len(out) > maxTxScopedRows {
+					out = out[:maxTxScopedRows]
+				}
+				return out, err
+			}
 			return nil, err
 		}
 		out = append(out, rows...)
@@ -156,7 +187,17 @@ const offsetCursorPrefix = "offset:"
 
 // txScopedPageRead reads one page of a transaction's list from either kind of
 // indexer. A cursor that does not advance ends the feed, as in collectTxScoped.
+// A read that reaches pruned history returns no rows, no next cursor and an
+// error wrapping types.ErrHistoryPruned.
 func txScopedPageRead[T any](cursor string, limit int, fetch func(page *indexerv1.PageRequest) ([]T, string, error)) ([]T, string, error) {
+	rows, next, err := txScopedPageReadRaw(cursor, limit, fetch)
+	if err != nil {
+		return nil, "", asHistoryPruned(err)
+	}
+	return rows, next, nil
+}
+
+func txScopedPageReadRaw[T any](cursor string, limit int, fetch func(page *indexerv1.PageRequest) ([]T, string, error)) ([]T, string, error) {
 	if offset, ok := strings.CutPrefix(cursor, offsetCursorPrefix); ok {
 		if offset == "" {
 			return nil, "", api.ErrBadCursor

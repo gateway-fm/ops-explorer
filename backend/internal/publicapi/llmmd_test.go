@@ -8,6 +8,7 @@ package publicapi
 
 import (
 	"context"
+	"fmt"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -47,6 +48,7 @@ type mdProvider struct {
 	fail        error             // when set, every read fails with it
 	statsErr    error             // GetChainStats fails
 	statsHang   bool              // GetChainStats waits until its context ends
+	logsErr     error             // returned with the rows by GetAllLogsByTransaction
 	stats       *types.ChainStats // GetChainStats answer; nil means the default totals
 	contractErr error             // GetContract fails
 	blockTxs    int               // block header transaction count; 0 means 1
@@ -152,7 +154,7 @@ func (p *mdProvider) GetAllInternalTransactionsByTx(context.Context, string) ([]
 }
 func (p *mdProvider) GetAllLogsByTransaction(context.Context, string) ([]types.Log, error) {
 	return []types.Log{{TxHash: mdTxHash, LogIndex: 0, Address: mdToken,
-		Topic0: sp("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"), Data: "0x2625a0"}}, nil
+		Topic0: sp("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"), Data: "0x2625a0"}}, p.logsErr
 }
 func (p *mdProvider) GetAddressStats(_ context.Context, a string) (*types.AddressStats, error) {
 	// As the indexer maps it: TokenTransferCount carries the distinct-token
@@ -680,5 +682,24 @@ func TestLLMMD_SlowStatsDoNotHoldThePage(t *testing.T) {
 		if d := time.Since(start); d > 5*time.Second {
 			t.Errorf("%s took %v", path, d)
 		}
+	}
+}
+
+// A list that ends at pruned history still renders: the rows read, the flow
+// with its pruned note, and a note that the lists may be incomplete.
+func TestLLMMD_TransactionHistoryPruned(t *testing.T) {
+	p := &mdProvider{logsErr: fmt.Errorf("%w: history pruned before block 900", types.ErrHistoryPruned)}
+	w := mdGet(mdServer(p, 100000), "/tx/"+mdTxHash+"/llm.md")
+	body := w.Body.String()
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, body)
+	}
+	for _, want := range []string{mdText(txflow.HistoryPrunedNote), mdHistoryPrunedLists, "## Logs"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q:\n%s", want, body)
+		}
+	}
+	if w := mdGet(mdServer(&mdProvider{}, 100000), "/tx/"+mdTxHash+"/llm.md"); strings.Contains(w.Body.String(), mdHistoryPrunedLists) {
+		t.Error("an unpruned transaction carries the pruned note")
 	}
 }

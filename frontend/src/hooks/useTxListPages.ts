@@ -23,6 +23,7 @@ export function useTxListPages<T>(
     hasMore: q.hasNextPage,
     loadingMore: q.isFetchingNextPage,
     loadMoreFailed: q.isFetchNextPageError,
+    historyPruned: q.data?.pages.some((p) => p.historyPruned) ?? false,
     loadMore: () => { void q.fetchNextPage(); },
   };
 }

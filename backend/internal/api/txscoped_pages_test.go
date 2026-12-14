@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -115,6 +116,36 @@ func TestPrivacyTxListsArePagedLocally(t *testing.T) {
 			if len(page.Data) != c.rows || next != c.next || page.HasMore != (c.next != "") {
 				t.Errorf("%s%s: %d rows, next %q, hasMore %v; want %d rows, next %q", name, c.query, len(page.Data), next, page.HasMore, c.rows, c.next)
 			}
+		}
+	}
+}
+
+// prunedListsStub answers every page read of a transaction's lists with the
+// end of pruned history.
+type prunedListsStub struct{ DataProvider }
+
+func (prunedListsStub) GetLogsByTransactionPage(context.Context, string, string, int) ([]types.Log, string, error) {
+	return nil, "", types.ErrHistoryPruned
+}
+func (prunedListsStub) GetTransfersByTransactionPage(context.Context, string, string, int) ([]types.TokenTransfer, string, error) {
+	return nil, "", types.ErrHistoryPruned
+}
+func (prunedListsStub) GetInternalTransactionsByTxPage(context.Context, string, string, int) ([]types.InternalTransaction, string, error) {
+	return nil, "", types.ErrHistoryPruned
+}
+
+// "Show more" past pruned history is the end of the list, not a 500.
+func TestTxListsEndAtPrunedHistory(t *testing.T) {
+	s := &Server{provider: prunedListsStub{}}
+	for name, h := range map[string]http.HandlerFunc{
+		"logs":      s.handleGetTransactionLogs,
+		"transfers": s.handleGetTransactionTransfers,
+		"internal":  s.handleGetTransactionInternalTxs,
+	} {
+		w := httptest.NewRecorder()
+		h(w, hpChiReq(http.MethodGet, "/api/transactions/0xabc/"+name+"?cursor=terminal", map[string]string{"hash": "0xabc"}))
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"data":[],"hasMore":false,"historyPruned":true}` {
+			t.Errorf("%s: status %d, body %s", name, w.Code, w.Body)
 		}
 	}
 }

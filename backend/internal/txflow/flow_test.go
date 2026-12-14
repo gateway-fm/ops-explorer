@@ -879,3 +879,21 @@ func TestRedactedError(t *testing.T) {
 		t.Errorf("RedactedError kept the hash: %q", got)
 	}
 }
+
+// A list that ends at pruned history keeps the rows read before it: the flow
+// is built from them, marked partial, and the call is not a failure.
+func TestLoadHistoryPruned(t *testing.T) {
+	src := &fakeSource{in: complexInput()}
+	full, err := Load(context.Background(), src, "0xabc", Options{})
+	require.NoError(t, err)
+	assert.NotContains(t, full.Notes, HistoryPrunedNote)
+
+	pruned := fmt.Errorf("%w: history pruned before block 900", types.ErrHistoryPruned)
+	src.logsErr, src.internalErr = pruned, pruned
+	f, err := Load(context.Background(), src, "0xabc", Options{})
+	require.NoError(t, err)
+	assert.Contains(t, f.Notes, HistoryPrunedNote)
+	assert.True(t, f.HasCallData, "internal calls read before the pruned end are kept")
+	assert.NotContains(t, strings.Join(f.Notes, " "), "Internal calls could not be read")
+	assert.Equal(t, len(full.Steps), len(f.Steps), "the rows read are all used")
+}

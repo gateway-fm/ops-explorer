@@ -75,3 +75,29 @@ func TestTransactionLogsEmptyPage(t *testing.T) {
 		t.Errorf("status %d, body %s; want 200 {\"data\":[],\"hasMore\":false}", w.Code, w.Body)
 	}
 }
+
+// prunedListsProvider answers every page read of a transaction's lists with
+// the end of pruned history.
+type prunedListsProvider struct{ api.DataProvider }
+
+func (prunedListsProvider) GetLogsByTransactionPage(context.Context, string, string, int) ([]types.Log, string, error) {
+	return nil, "", types.ErrHistoryPruned
+}
+func (prunedListsProvider) GetTransfersByTransactionPage(context.Context, string, string, int) ([]types.TokenTransfer, string, error) {
+	return nil, "", types.ErrHistoryPruned
+}
+func (prunedListsProvider) GetInternalTransactionsByTxPage(context.Context, string, string, int) ([]types.InternalTransaction, string, error) {
+	return nil, "", types.ErrHistoryPruned
+}
+
+// A page read that reaches pruned history ends the list: 200, no rows, no
+// next page, and historyPruned set.
+func TestTransactionListsEndAtPrunedHistory(t *testing.T) {
+	s := tcServer(prunedListsProvider{})
+	for _, list := range []string{"logs", "transfers", "internal"} {
+		w := tcReq(s, "/api/v1/transactions/0xabc/"+list+"?cursor=terminal", "198.51.100.22:1")
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"data":[],"hasMore":false,"historyPruned":true}` {
+			t.Errorf("%s: status %d, body %s", list, w.Code, w.Body)
+		}
+	}
+}

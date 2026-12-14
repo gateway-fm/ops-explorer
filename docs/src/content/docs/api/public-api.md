@@ -121,7 +121,7 @@ return blocks before this number).
 
 **Query parameters for list:** `page` (int, default 1), `pageSize` (int, default 25, max 100).
 
-`/logs`, `/transfers` and `/internal` return one page of the transaction's rows, `limit` rows (default 50, max 100), in the same envelope as the other cursor-paged lists: `{"data": [...], "nextCursor": "50", "hasMore": true}`. Pass `nextCursor` back as `cursor` for the next page. On the last page `nextCursor` is absent and `hasMore` is `false`.
+`/logs`, `/transfers` and `/internal` return one page of the transaction's rows, `limit` rows (default 50, max 100), in the same envelope as the other cursor-paged lists: `{"data": [...], "nextCursor": "50", "hasMore": true}`. Pass `nextCursor` back as `cursor` for the next page. On the last page `nextCursor` is absent and `hasMore` is `false`. When the indexer keeps only recent history (`PRUNE_RETAIN_BLOCKS`) and the list reaches the pruned part, the list ends there: `hasMore` is `false` and `historyPruned` is `true`, and the rows past that point are gone rather than absent. `/flow` and the Markdown transaction page are then built from the rows that remain and say so.
 
 :::caution[Breaking change]
 These three endpoints used to return the transaction's whole list as a plain JSON array. They now return one page in the envelope above, so a client that reads the body as an array, or that expects every row in one response, must follow `nextCursor`.

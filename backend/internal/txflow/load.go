@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"explorer/internal/types"
 	"explorer/pkg/log"
@@ -52,10 +53,21 @@ func Load(ctx context.Context, src Source, hash string, opts Options) (*Flow, er
 	}
 
 	in := Input{Tx: *tx}
+	// A list the indexer pruned part of ends there: keep the rows read and
+	// note that the flow is partial (types.ErrHistoryPruned).
+	var pruned atomic.Bool
+	keepPruned := func(e error) error {
+		if errors.Is(e, types.ErrHistoryPruned) {
+			pruned.Store(true)
+			return nil
+		}
+		return e
+	}
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		var e error
 		in.Internal, e = src.GetAllInternalTransactionsByTx(gctx, tx.Hash)
+		e = keepPruned(e)
 		if e != nil && gctx.Err() == nil {
 			// Degrade to events and transfers, but leave the operator a trace of why.
 			// P-3: no transaction hash, and no address or hash left in the error
@@ -71,16 +83,17 @@ func Load(ctx context.Context, src Source, hash string, opts Options) (*Flow, er
 	g.Go(func() error {
 		var e error
 		in.Logs, e = src.GetAllLogsByTransaction(gctx, tx.Hash)
-		return e
+		return keepPruned(e)
 	})
 	g.Go(func() error {
 		var e error
 		in.Transfers, e = src.GetAllTransfersByTransaction(gctx, tx.Hash)
-		return e
+		return keepPruned(e)
 	})
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
+	in.HistoryPruned = pruned.Load()
 	return FromData(ctx, src, in, opts), nil
 }
 

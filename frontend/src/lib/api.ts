@@ -162,6 +162,8 @@ export interface PaginatedResponse<T> {
   data: T[];
   nextCursor?: string;
   hasMore: boolean;
+  // Set on a transaction's lists when the rest was pruned from the index.
+  historyPruned?: boolean;
   addressInfo?: Record<string, RowAddressInfo>;
 }
 
@@ -547,6 +549,8 @@ async function fetchAPI<T>(endpoint: string, options?: RequestInit, impersonatio
 export interface ListPage<T> {
   items: T[];
   nextCursor: string | null;
+  // The list ends because the indexer pruned the rest of its history.
+  historyPruned?: boolean;
 }
 
 async function fetchListPage<T>(endpoint: string, cursor?: string | null): Promise<ListPage<T>> {
@@ -559,7 +563,7 @@ async function fetchListPage<T>(endpoint: string, cursor?: string | null): Promi
     throw new Error(`API error: ${res.status}`);
   }
   const page: PaginatedResponse<T> = await res.json();
-  return { items: page.data ?? [], nextCursor: page.nextCursor || null };
+  return { items: page.data ?? [], nextCursor: page.nextCursor || null, historyPruned: page.historyPruned === true };
 }
 
 export const api = {

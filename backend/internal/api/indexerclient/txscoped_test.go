@@ -11,6 +11,11 @@ import (
 
 	indexerv1 "explorer/gen/go/chain_indexer/v1"
 	"explorer/internal/api"
+	"explorer/internal/types"
+
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // pagedLogs serves total logs for one transaction in pages of the requested size,
@@ -220,5 +225,72 @@ func TestTxScopedOffsetCursorOnAPagingIndexer(t *testing.T) {
 	p := setupProvider(t, &fakeIndexer{listLogs: pagedLogs(120, &calls)})
 	if _, _, err := p.GetLogsByTransactionPage(context.Background(), "0xtx", "offset:50", 50); !errors.Is(err, api.ErrBadCursor) {
 		t.Errorf("err %v, want ErrBadCursor", err)
+	}
+}
+
+// historyPruned is the status the indexer returns when a read reaches history
+// it has pruned (PRUNE_RETAIN_BLOCKS).
+func historyPruned(t *testing.T) error {
+	t.Helper()
+	st, err := status.New(codes.OutOfRange, "history pruned before block 900").WithDetails(&errdetails.ErrorInfo{
+		Reason: "HISTORY_PRUNED", Domain: "indexer.ops", Metadata: map[string]string{"history_from_block": "900"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.Err()
+}
+
+// Following the indexer's last "pruned" cursor answers HISTORY_PRUNED: the
+// whole-list read keeps what it read and reports the end of history.
+func TestTxScopedReadsStopAtPrunedHistory(t *testing.T) {
+	pruned := historyPruned(t)
+	p := setupProvider(t, &fakeIndexer{
+		listLogs: func(req *indexerv1.ListLogsRequest) (*indexerv1.ListLogsResponse, error) {
+			if req.GetPage().GetCursor() == "" {
+				return &indexerv1.ListLogsResponse{
+					Logs: []*indexerv1.Log{{LogIndex: 0}, {LogIndex: 1}},
+					Page: &indexerv1.PageResponse{NextCursor: "terminal"},
+				}, nil
+			}
+			return nil, pruned
+		},
+		listTransfers: func(*indexerv1.ListTokenTransfersRequest) (*indexerv1.ListTokenTransfersResponse, error) {
+			return nil, pruned // an empty list below the floor
+		},
+	})
+	logs, err := p.GetAllLogsByTransaction(context.Background(), "0xtx")
+	if !errors.Is(err, types.ErrHistoryPruned) || len(logs) != 2 {
+		t.Fatalf("logs: %d rows, err %v; want 2 rows and ErrHistoryPruned", len(logs), err)
+	}
+	transfers, err := p.GetAllTransfersByTransaction(context.Background(), "0xtx")
+	if !errors.Is(err, types.ErrHistoryPruned) || len(transfers) != 0 {
+		t.Fatalf("transfers: %d rows, err %v; want 0 rows and ErrHistoryPruned", len(transfers), err)
+	}
+
+	rows, next, err := p.GetLogsByTransactionPage(context.Background(), "0xtx", "terminal", 50)
+	if !errors.Is(err, types.ErrHistoryPruned) || len(rows) != 0 || next != "" {
+		t.Fatalf("page: %d rows, next %q, err %v; want none and ErrHistoryPruned", len(rows), next, err)
+	}
+}
+
+// Other OutOfRange reasons and other codes stay errors.
+func TestTxScopedOtherErrorsAreNotPruned(t *testing.T) {
+	other, _ := status.New(codes.OutOfRange, "x").WithDetails(&errdetails.ErrorInfo{Reason: "SOMETHING_ELSE"})
+	for _, e := range []error{other.Err(), status.Error(codes.Unavailable, "down"), errors.New("plain")} {
+		p := setupProvider(t, &fakeIndexer{listLogs: func(*indexerv1.ListLogsRequest) (*indexerv1.ListLogsResponse, error) { return nil, e }})
+		if _, err := p.GetAllLogsByTransaction(context.Background(), "0xtx"); err == nil || errors.Is(err, types.ErrHistoryPruned) {
+			t.Errorf("%v: err %v, want a plain failure", e, err)
+		}
+		if _, _, err := p.GetLogsByTransactionPage(context.Background(), "0xtx", "", 50); err == nil || errors.Is(err, types.ErrHistoryPruned) {
+			t.Errorf("%v: page err %v, want a plain failure", e, err)
+		}
+	}
+	// A bare OutOfRange (no details attached) is the pruned answer too.
+	p := setupProvider(t, &fakeIndexer{listLogs: func(*indexerv1.ListLogsRequest) (*indexerv1.ListLogsResponse, error) {
+		return nil, status.Error(codes.OutOfRange, "history pruned before block 900")
+	}})
+	if _, err := p.GetAllLogsByTransaction(context.Background(), "0xtx"); !errors.Is(err, types.ErrHistoryPruned) {
+		t.Errorf("bare OutOfRange: err %v, want ErrHistoryPruned", err)
 	}
 }

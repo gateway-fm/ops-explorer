@@ -319,6 +319,10 @@ func formatUnits(v *big.Int, decimals int) string {
 	return out
 }
 
+// HistoryPrunedNote explains a flow whose internal calls, events or token
+// transfers ended at history the index has pruned.
+const HistoryPrunedNote = "Part of this transaction's internal calls, events or token transfers is no longer kept in the explorer's index (older history is pruned), so this flow and its counts are partial."
+
 // PrunedNote explains a flow for a transaction whose block is pruned from the index:
 // the transaction itself comes from the node, but its internal calls, events and
 // token transfers are not stored, so the flow can be missing steps.
@@ -378,6 +382,9 @@ func notes(in Input, f *Flow, hasLogs bool, n *namer) []string {
 	}
 	if in.Partial {
 		out = append(out, fmt.Sprintf("Only the first %d internal calls, events or token transfers of this transaction were read, so this flow and its counts are partial.", types.MaxTxScopedRows))
+	}
+	if in.HistoryPruned && !tx.ServedFromNode {
+		out = append(out, HistoryPrunedNote)
 	}
 	calledContract := tx.To != nil && n.contract(*tx.To) != nil || len(strings.TrimPrefix(tx.InputData, "0x")) >= 8
 	switch {
