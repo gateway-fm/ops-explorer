@@ -1,8 +1,9 @@
 package api
 
 // Contract: in privacy mode handleGetStats asks the privacy proxy for stats and
-// the node (RPC) for public chain facts at the same time, so the worst case is
-// the slower of the two budgets, not their sum.
+// the node (RPC) for public chain facts at the same time, under one safety cap,
+// so the worst case is the cap, not twice the cap. Slow answers within the cap
+// are used.
 //
 // The provider below answers only once the RPC server has seen eth_blockNumber.
 // If the handler called RPC after the provider returned, the provider would
@@ -84,10 +85,70 @@ func TestHandleGetStats_PrivacyQueriesProxyAndRPCConcurrently(t *testing.T) {
 	}
 }
 
-// statsTimeoutMargin is the scheduling slack allowed on top of a budget. It is
-// smaller than statsRPCTimeout, so a handler that waited for the proxy and the
-// node one after the other (statsProxyTimeout + statsRPCTimeout) fails.
-const statsTimeoutMargin = 150 * time.Millisecond
+// statsTestTimeout replaces the safety cap in tests with stuck calls, so they
+// finish quickly. statsTimeoutMargin is the scheduling slack allowed on top of
+// it; it is smaller than the cap, so a handler that waited for the proxy and the
+// node one after the other (twice the cap) fails.
+const (
+	statsTestTimeout   = 300 * time.Millisecond
+	statsTimeoutMargin = 150 * time.Millisecond
+)
+
+// shortenStatsTimeout sets the stats safety cap to statsTestTimeout for one test.
+func shortenStatsTimeout(t *testing.T) {
+	t.Helper()
+	saved := statsTimeout
+	statsTimeout = statsTestTimeout
+	t.Cleanup(func() { statsTimeout = saved })
+}
+
+// slowStatsProvider answers correctly, but only after delay.
+type slowStatsProvider struct {
+	DataProvider
+	delay time.Duration
+	stats *types.ChainStats
+}
+
+func (p *slowStatsProvider) GetChainStats(ctx context.Context) (*types.ChainStats, error) {
+	select {
+	case <-time.After(p.delay):
+		return p.stats, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// A proxy that is slow but answers (a large chain on modest hardware) is
+// waited for: its counts are shown, not replaced by "unavailable".
+func TestHandleGetStats_PrivacyWaitsForASlowProxy(t *testing.T) {
+	s := &Server{
+		provider: &slowStatsProvider{delay: time.Second, stats: &types.ChainStats{
+			TotalTransactions: 100, TotalAddresses: 20, Unavailable: []string{"totalBlocks", "avgBlockTime"},
+		}},
+		privacyClient: hpFakePrivacyClient(t),
+	}
+	w := httptest.NewRecorder()
+	s.handleGetStats(w, httptest.NewRequest(http.MethodGet, "/api/stats", nil))
+	var stats types.ChainStats
+	if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
+		t.Fatal(err)
+	}
+	if stats.TotalTransactions != 100 || stats.TotalAddresses != 20 {
+		t.Fatalf("slow proxy answer was dropped: %s", w.Body)
+	}
+	if slices.Contains(stats.Unavailable, "totalTransactions") {
+		t.Fatalf("totalTransactions reported unavailable for a slow but working proxy: %s", w.Body)
+	}
+}
+
+// The cap is a safety net against hung calls, not a performance target, and it
+// must stay above the privacy proxy's own stats cap (5 s), so the proxy
+// answers before the explorer gives up on it.
+func TestStatsTimeoutIsASafetyNetAboveTheProxyCap(t *testing.T) {
+	if statsTimeout <= 5*time.Second {
+		t.Fatalf("statsTimeout = %v, want more than the proxy's 5 s cap", statsTimeout)
+	}
+}
 
 // stuckStatsProvider never answers on its own: it returns only when the
 // handler's deadline cancels the call (or the test ends).
@@ -136,7 +197,7 @@ func testRelease(t *testing.T) <-chan struct{} {
 }
 
 // getStatsBounded calls handleGetStats and fails the test if it does not
-// return within the proxy budget plus margin.
+// return within the safety cap plus margin.
 func getStatsBounded(t *testing.T, s *Server) (types.ChainStats, *httptest.ResponseRecorder) {
 	t.Helper()
 	w := httptest.NewRecorder()
@@ -146,14 +207,14 @@ func getStatsBounded(t *testing.T, s *Server) (types.ChainStats, *httptest.Respo
 		defer close(done)
 		s.handleGetStats(w, httptest.NewRequest(http.MethodGet, "/api/stats", nil))
 	}()
-	limit := statsProxyTimeout + statsTimeoutMargin
+	limit := statsTimeout + statsTimeoutMargin
 	select {
 	case <-done:
 	case <-time.After(limit + time.Second):
 		t.Fatalf("handleGetStats still running after %v: a stuck call has no deadline", limit+time.Second)
 	}
 	if elapsed := time.Since(start); elapsed > limit {
-		t.Fatalf("handleGetStats took %v, want at most %v (proxy budget, not proxy + RPC)", elapsed, limit)
+		t.Fatalf("handleGetStats took %v, want at most %v (one cap, not proxy + RPC)", elapsed, limit)
 	}
 	var stats types.ChainStats
 	if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
@@ -207,6 +268,7 @@ func TestHandleGetStats_PrivacyStuckCallsHitTheirDeadlines(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			shortenStatsTimeout(t)
 			release := testRelease(t)
 			s := &Server{
 				provider:      tt.provider(release),

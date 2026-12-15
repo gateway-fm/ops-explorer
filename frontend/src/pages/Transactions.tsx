@@ -12,7 +12,6 @@ import { NewItemsNotice } from '../components/NewItemsNotice';
 import { StateMessage } from '../components/StateMessage';
 import { useAuth } from '../lib/auth';
 import { useImpersonation } from '../hooks/useImpersonation';
-import { viewAsTokenFromParams } from '../lib/viewAs';
 import { useDisclosedTransactions } from '../hooks/useDisclosedTransactions';
 import { grantLink, grantWindow, loadGrantBoundary, mergeTransactions } from './Transactions.disclosure';
 import type { DisclosedRow } from './Transactions.disclosure';
@@ -24,9 +23,9 @@ export function Transactions() {
   const pageSize = 25;
   const queryClient = useQueryClient();
   const { isAuthenticated, isLoading: authLoading, auth } = useAuth();
-  const { isActive: viewingAs, token } = useImpersonation();
+  const { isActive: viewingAs, restoring, token } = useImpersonation();
   const viewer = isAuthenticated ? auth.did : null;
-  const compose = !authLoading && isAuthenticated && !viewingAs && viewAsTokenFromParams(searchParams) === null;
+  const compose = !authLoading && isAuthenticated && !viewingAs && !restoring;
 
   // Main transactions query — no auto-refetch
   const { data, isLoading, error } = useQuery({

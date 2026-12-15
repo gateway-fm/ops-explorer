@@ -8,7 +8,7 @@ import { renderWithProviders } from '../test/render';
 import { API, http, HttpResponse, server } from '../test/msw';
 import { GrantedAddressPage } from './GrantedAddressPage';
 
-const viewing = vi.hoisted(() => ({ isActive: false }));
+const viewing = vi.hoisted(() => ({ isActive: false, restoring: false }));
 vi.mock('../lib/auth', () => ({ useAuth: () => ({ isAuthenticated: true, isLoading: false, auth: { did: 'did:viewer' } }) }));
 vi.mock('../hooks/useImpersonation', () => ({ useImpersonation: () => viewing, getImpersonationTokenHeader: () => null }));
 
@@ -28,7 +28,7 @@ function SwitchViewer() {
 }
 
 describe('GrantedAddressPage', () => {
-  beforeEach(() => { viewing.isActive = false; });
+  beforeEach(() => { Object.assign(viewing, { isActive: false, restoring: false }); });
 
   it.each(['transactions', 'activity'])('rechecks metadata before restoring cached Full %s after View-as', async (kind) => {
     const pending = deferred<void>();
@@ -208,6 +208,7 @@ describe('GrantedAddressPage', () => {
   });
 
   it('does not load the grant while a View-as URL is being restored', async () => {
+    viewing.restoring = true;
     const metadata = vi.fn(() => HttpResponse.json({ grant_id: 'g', display_address: 'Grant-address', disclosure_level: 'full' }));
     server.use(http.get(`${API}/privacy/grant/g/a`, metadata));
     renderWithProviders(<GrantedAddressPage />, { path: '/grant/:grantId/:addressId', initialEntries: ['/grant/g/a?as=restoring'] });

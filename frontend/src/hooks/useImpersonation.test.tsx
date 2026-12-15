@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
-import { BrowserRouter, useLocation, useSearchParams } from 'react-router-dom';
+import { BrowserRouter, useLocation, useNavigate } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { deferred } from '../test/deferred';
+import { useViewableAddresses } from './useAddressVisibility';
+import { useChainStats } from './useChainStats';
 import {
   ImpersonationProvider,
   ImpersonationTokenMirror,
@@ -9,7 +13,9 @@ import {
   getImpersonationTokenHeader,
 } from './useImpersonation';
 
-// Note: we hit real fetch via global, mocked with vi.spyOn.
+vi.mock('../lib/auth', () => ({
+  useAuth: () => ({ auth: { did: 'did:test:viewer', expiresAt: 123 }, isAuthenticated: true, isLoading: false }),
+}));
 
 function wrapper({ children }: { children: ReactNode }) {
   return createElement(ImpersonationProvider, null,
@@ -24,9 +30,14 @@ function routerWrapper({ children }: { children: ReactNode }) {
 
 function useDisclosureAccess() {
   const session = useImpersonation();
-  const [params] = useSearchParams();
   const location = useLocation();
-  return { ...session, location, disclosuresEnabled: !session.isActive && !params.has('as') };
+  return { ...session, location, disclosuresEnabled: !session.isActive && !session.restoring };
+}
+
+function queryWrapper(client: QueryClient) {
+  return ({ children }: { children: ReactNode }) => createElement(
+    QueryClientProvider, { client }, routerWrapper({ children })
+  );
 }
 
 function mockFetch(responses: Array<{ status: number; body?: unknown }>) {
@@ -47,6 +58,90 @@ afterEach(() => {
 });
 
 describe('useImpersonation', () => {
+  it.each(['pending', 'completed'])('resumes viewer stats and grants on Back with %s revocation', async (revocation) => {
+    window.history.replaceState({}, '', '/explorer/?page=2&as=TOK-X#results');
+    const metadata = deferred<Response>();
+    const revoke = deferred<Response>();
+    const statsTokens: Array<string | null> = [];
+    const grantsTokens: Array<string | null> = [];
+    let restoreSignal: AbortSignal | null | undefined;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/impersonation/TOK-X')) {
+        if (init?.method === 'DELETE') return revoke.promise;
+        restoreSignal = init?.signal;
+        return metadata.promise;
+      }
+      const token = new Headers(init?.headers).get('X-Impersonate-Token');
+      if (String(url).endsWith('/stats')) {
+        statsTokens.push(token);
+        return Response.json({ totalTransactions: token ? 3 : 7 });
+      }
+      grantsTokens.push(token);
+      return Response.json({ disclosed_addresses: [{ grant_id: 'viewer-grant' }] });
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result, unmount } = renderHook(() => {
+      const location = useLocation();
+      const navigate = useNavigate();
+      const { isActive, stop } = useImpersonation();
+      const { data: stats } = useChainStats(location.pathname === '/');
+      const { data: grants } = useViewableAddresses();
+      return { location, navigate, isActive, stop, stats, grants };
+    }, { wrapper: queryWrapper(client) });
+
+    await waitFor(() => expect(result.current.stats?.totalTransactions).toBe(3));
+    expect(statsTokens).toEqual(['TOK-X']);
+    expect(grantsTokens).toEqual([]);
+    act(() => { void result.current.navigate('/blocks'); });
+    expect(result.current.location.pathname).toBe('/blocks');
+    let stopped: Promise<void>;
+    act(() => { stopped = result.current.stop(); });
+    if (revocation === 'completed') {
+      await act(async () => {
+        revoke.resolve(new Response(null, { status: 204 }));
+        await stopped;
+      });
+    }
+
+    act(() => window.history.back());
+    await waitFor(() => expect(result.current.location.pathname).toBe('/'));
+    expect(result.current.location.search).toBe('?page=2');
+    expect(result.current.location.hash).toBe('#results');
+    expect(result.current.isActive).toBe(false);
+    await waitFor(() => expect(result.current.stats?.totalTransactions).toBe(7));
+    await waitFor(() => expect(result.current.grants?.disclosedAddresses[0].grantId).toBe('viewer-grant'));
+    expect(statsTokens).toEqual(['TOK-X', null]);
+    expect(grantsTokens).toEqual([null]);
+    expect(restoreSignal?.aborted).toBe(true);
+    expect(fetchSpy.mock.calls.filter(([url, init]) => String(url).endsWith('/impersonation/TOK-X') && init?.method === 'GET')).toHaveLength(1);
+
+    await act(async () => {
+      metadata.resolve(Response.json({ target_did: 'did:p:x', org_id: 'org-7', expires_at: new Date(Date.now() + 3600000).toISOString() }));
+      revoke.resolve(new Response(null, { status: 204 }));
+      await stopped;
+    });
+    expect(result.current.isActive).toBe(false);
+    expect(result.current.location.search).toBe('?page=2');
+    unmount();
+    client.clear();
+  });
+
+  it('treats an empty ?as= as no View-as and fetches the viewer stats', async () => {
+    window.history.replaceState({}, '', '/explorer/?as=');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ totalTransactions: 7 }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result, unmount } = renderHook(() => ({
+      stats: useChainStats().data,
+      restoring: useImpersonation().restoring,
+    }), { wrapper: queryWrapper(client) });
+    await waitFor(() => expect(result.current.stats?.totalTransactions).toBe(7));
+    expect(result.current.restoring).toBe(false);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(String(fetchSpy.mock.calls[0][0])).toMatch(/\/stats$/);
+    unmount();
+    client.clear();
+  });
+
   it('resumes router-based disclosures after stopping a restored View-as session', async () => {
     window.history.replaceState({ preserved: 'router state' }, '', '/explorer/transactions?page=2&as=TOK-X#results');
     vi.spyOn(globalThis, 'fetch').mockImplementation(mockFetch([
@@ -76,6 +171,39 @@ describe('useImpersonation', () => {
     await act(async () => { rejectRestore(); });
     await waitFor(() => expect(result.current.disclosuresEnabled).toBe(true));
     expect(result.current.location.search).toBe('?org=org-7');
+  });
+
+  it('keeps the active session in the URL when Back reaches a page from before View-as', async () => {
+    window.history.replaceState({}, '', '/explorer/blocks?page=3');
+    vi.spyOn(globalThis, 'fetch').mockImplementation((async () =>
+      new Response(JSON.stringify({
+        token: 'TOK-B',
+        expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        target_did: 'did:p:target',
+        org_id: 'org-7',
+      }), { status: 200 })) as unknown as typeof fetch);
+
+    const { result } = renderHook(() => {
+      const session = useImpersonation();
+      return { ...session, location: useLocation(), navigate: useNavigate() };
+    }, { wrapper: routerWrapper });
+
+    act(() => result.current.navigate('/users'));
+    await act(async () => {
+      await result.current.start('did:p:target', 'org-7');
+    });
+    act(() => result.current.navigate('/tx/0xabc?as=TOK-B'));
+    await waitFor(() => expect(result.current.location.pathname).toBe('/tx/0xabc'));
+
+    act(() => window.history.back());
+    await waitFor(() => expect(result.current.location.pathname).toBe('/users'));
+    act(() => window.history.back());
+    await waitFor(() => expect(result.current.location.pathname).toBe('/blocks'));
+
+    expect(result.current.isActive).toBe(true);
+    await waitFor(() => expect(new URLSearchParams(result.current.location.search).get('as')).toBe('TOK-B'));
+    expect(new URLSearchParams(result.current.location.search).get('page')).toBe('3');
+    expect(new URLSearchParams(window.location.search).get('as')).toBe('TOK-B');
   });
 
   it('starts a session and exposes target DID + org + token', async () => {
