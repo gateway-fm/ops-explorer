@@ -112,7 +112,8 @@ its own `X-Forwarded-For` and choose its key.
 | `X-RateLimit-Remaining` | Requests remaining in current window |
 | `X-RateLimit-Reset` | Unix timestamp when the window resets |
 
-When the limit is exceeded, the API returns `429 Too Many Requests`:
+When the limit is exceeded, the API returns `429 Too Many Requests` with a
+`Retry-After` header (seconds until the window resets):
 
 ```json
 { "error": "rate limit exceeded" }

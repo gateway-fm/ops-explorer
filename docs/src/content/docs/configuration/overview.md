@@ -16,6 +16,7 @@ edit, no code to change. This page covers the core variables; the deeper topics
 | **Branding** | Name, logo, colours, footer links | [Branding & Whitelabel](../branding/) |
 | **Network switcher** | Single- vs multi-network deployments | [Network Modes](../network-modes/) |
 | **Public API** | Rate limits and the standalone API service | [API Reference](../../api/public-api/) |
+| **API rate limit** | Per-client limit on the transaction flow endpoint | [below](#api-rate-limit) |
 
 ## Ports
 
@@ -106,3 +107,52 @@ wallet's target there. See [Wallet Access](../../privacy/wallet-access/).
 | `PRICE_CURRENCY` | `usd` | Fiat currency for the price quote. |
 | `NETWORK_CURRENCY` | `ETH` | Native currency symbol in transaction flow text (api and public-api). Set it to the same value as the frontend's `VITE_NETWORK_CURRENCY`. |
 | `SSO_CLIENT_ID` | `explorer` | OAuth client id (privacy mode — must match the Open Privacy Suite). |
+
+## API rate limit
+
+The API limits one endpoint per client: the transaction flow
+(`GET /api/v1/transactions/{hash}/flow`), which the Flow tab calls when it is
+opened. Each call reads the transaction with all of its logs, token transfers
+and internal calls from the Open Privacy Suite or the indexer, so the limit
+keeps one client from multiplying that load. Other API routes are not limited.
+The limit applies in both standalone and privacy mode.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `FLOW_RATE_LIMIT` | `60` | Flow requests one client may make per window. A whole number above 0. |
+| `FLOW_RATE_LIMIT_WINDOW` | `1m` | Length of the window, at least `1s` (for example `30s`, `1m`, `5m`). |
+| `RATE_LIMIT_TRUSTED_PROXIES` | — | Comma-separated CIDRs (or single IPs) of the proxies in front of the API. `X-Forwarded-For` is read only from these peers. Same meaning as on the [public API](../../api/public-api/#rate-limiting). |
+| `RATE_LIMIT_TRUSTED_HOPS` | — | Number of proxies in front of the API that append to `X-Forwarded-For`, trusted from any peer; `0` keys on the TCP peer. Ignored when `RATE_LIMIT_TRUSTED_PROXIES` is set. Same meaning as on the [public API](../../api/public-api/#rate-limiting). |
+
+An invalid value in any of these stops the API at startup. An empty value means
+the default.
+
+The default lets one person open the Flow tab once a second for a whole
+minute, far more than anyone reads. People who reach the explorer from one
+address (an office network, a VPN) share that address's limit; lower or raise
+it to suit. Over the limit the API answers `429 Too Many Requests` with a
+`Retry-After` header (seconds until the limit resets) and the body
+`{"error":"rate limit exceeded"}`, and the Flow tab shows that the flow is not
+available.
+
+The client is told apart by address, with the same rules as the public API (see
+[Rate limiting](../../api/public-api/#rate-limiting)):
+
+- **Default.** With neither `RATE_LIMIT_TRUSTED_*` variable set, the API trusts
+  the one address the proxy in front of it (the frontend's nginx, or an ingress
+  that routes `/api` to the API) appends to `X-Forwarded-For`, and only when the
+  request comes from a loopback, private or shared address.
+- **More than one proxy.** If requests pass through another proxy before the
+  frontend's nginx (a load balancer, an ingress, a TLS proxy on the host), list
+  every proxy in `RATE_LIMIT_TRUSTED_PROXIES`, including the frontend's nginx
+  (its container network range). Otherwise every client behind the outer proxy
+  shares one limit. Leaving the nginx out is worse: its header is then ignored
+  and every client shares the nginx's limit.
+- **Direct access.** The base Compose file publishes the API's port. A caller
+  that reaches that port directly from a loopback or private address, or through
+  something that rewrites the source address (Docker's userland proxy, a
+  Kubernetes `LoadBalancer` with `externalTrafficPolicy: Cluster`), can send its
+  own `X-Forwarded-For` and choose its key. Do not publish the API's port in
+  production: only the frontend needs to be reachable.
+
+The API logs the rule it uses at startup (`transaction flow rate limit ... key=...`).

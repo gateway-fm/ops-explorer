@@ -58,6 +58,13 @@ services:
       PRIVACY_PROXY_URL: ${PRIVACY_PROXY_URL:-}
       # Native currency in transaction flow text (the Flow tab); empty means ETH.
       NETWORK_CURRENCY: ${VITE_NETWORK_CURRENCY:-${NETWORK_CURRENCY:-}}
+      # Per-client limit on the Flow tab's endpoint; empty means 60 per 1m.
+      FLOW_RATE_LIMIT: ${FLOW_RATE_LIMIT:-}
+      FLOW_RATE_LIMIT_WINDOW: ${FLOW_RATE_LIMIT_WINDOW:-}
+      # How rate limits tell clients apart behind proxies; empty means one
+      # hop from a loopback/private peer (the frontend's nginx).
+      RATE_LIMIT_TRUSTED_PROXIES: ${RATE_LIMIT_TRUSTED_PROXIES:-}
+      RATE_LIMIT_TRUSTED_HOPS: ${RATE_LIMIT_TRUSTED_HOPS:-}
       PRIVACY_PROXY_PUBLIC_URL: ${PRIVACY_PROXY_PUBLIC_URL:-http://localhost:${HOST_PORT_PROXY:-8080}}
       SSO_CLIENT_ID: ${SSO_CLIENT_ID:-explorer}
       SSO_REDIRECT_URI: ${SSO_REDIRECT_URI:-http://localhost:${FRONTEND_PORT:-3001}/api/auth/callback}
@@ -92,6 +99,8 @@ services:
       PUBLIC_API_PORT: "8082"
       RATE_LIMIT: ${RATE_LIMIT:-100}
       RATE_LIMIT_WINDOW: ${RATE_LIMIT_WINDOW:-1m}
+      RATE_LIMIT_TRUSTED_PROXIES: ${RATE_LIMIT_TRUSTED_PROXIES:-}
+      RATE_LIMIT_TRUSTED_HOPS: ${RATE_LIMIT_TRUSTED_HOPS:-}
       # Title and currency of the /llm.md pages; same inputs as the frontend.
       NETWORK_NAME: ${VITE_NETWORK_NAME:-${NETWORK_NAME:-}}
       NETWORK_CURRENCY: ${VITE_NETWORK_CURRENCY:-${NETWORK_CURRENCY:-}}

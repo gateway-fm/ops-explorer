@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"strings"
 	"time"
 
 	"explorer/internal/api"
 	"explorer/internal/chaininfo"
+	"explorer/internal/ratelimit"
 	"explorer/pkg/log"
 
 	"github.com/go-chi/chi/v5"
@@ -23,7 +23,7 @@ type Server struct {
 	provider    api.DataProvider
 	chainInfo   *chaininfo.Service
 	port        int
-	rateLimiter *RateLimiter
+	rateLimiter *ratelimit.Limiter
 	router      *chi.Mux
 	site        SiteInfo
 	mcpKeys     [][]byte // SHA-256 digests of the accepted MCP keys
@@ -47,7 +47,7 @@ func NewServer(provider api.DataProvider, gasTracker any, chainInfo *chaininfo.S
 		provider:    provider,
 		chainInfo:   chainInfo,
 		port:        port,
-		rateLimiter: NewRateLimiter(rateLimit, rateWindow),
+		rateLimiter: ratelimit.New(rateLimit, rateWindow),
 		router:      chi.NewRouter(),
 	}
 	s.setupRoutes()
@@ -152,16 +152,10 @@ func (s *Server) setupChainDataRoutes(r chi.Router) {
 	})
 }
 
-// SetTrustedProxyHops sets how many proxies in front of the public API append
-// the caller's address to X-Forwarded-For; the rate limiter keys on the entry
-// the outermost one appended. 0 = clients connect directly (key on the peer).
-// Applies to every peer, replacing the default (one hop, trusted only from
-// loopback, private and shared-address peers).
-func (s *Server) SetTrustedProxyHops(n int) { s.rateLimiter.SetTrustedHops(n) }
-
-// SetTrustedProxies sets the proxy prefixes whose X-Forwarded-For entries the
-// rate limiter trusts; a non-empty list takes precedence over the hop count.
-func (s *Server) SetTrustedProxies(p []netip.Prefix) { s.rateLimiter.SetTrustedProxies(p) }
+// SetRateLimitKey sets how the rate limiter tells clients apart
+// (RATE_LIMIT_TRUSTED_PROXIES, RATE_LIMIT_TRUSTED_HOPS). Without it, one proxy
+// hop is trusted, only from loopback, private and shared-address peers.
+func (s *Server) SetRateLimitKey(k ratelimit.KeyConfig) { k.Apply(s.rateLimiter) }
 
 // SetAgentEndpoints turns the agent endpoints (/llm.md pages, /llms.txt and
 // /mcp) on or off. Off by default. Call before serving; see

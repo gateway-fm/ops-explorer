@@ -107,7 +107,14 @@ func main() {
 		SSOJWKSURL:            cfg.SSOJWKSURL,
 		SSOIssuer:             cfg.SSOIssuer,
 		SSOAudience:           cfg.SSOAudience,
+		FlowRateLimit:         cfg.FlowRateLimit,
+		FlowRateLimitWindow:   cfg.FlowRateLimitWindow,
+		RateLimitKey:          cfg.RateLimitKey,
 	}
+	if cfg.RateLimitKey.HopsIgnored() {
+		log.Warn("RATE_LIMIT_TRUSTED_HOPS is ignored because RATE_LIMIT_TRUSTED_PROXIES is set")
+	}
+	log.Info("transaction flow rate limit", "limit", cfg.FlowRateLimit, "window", cfg.FlowRateLimitWindow.String(), "key", cfg.RateLimitKey.String())
 
 	// chooseProvider decides which chain-data source the api will serve
 	// out of. It has two build-tagged implementations:

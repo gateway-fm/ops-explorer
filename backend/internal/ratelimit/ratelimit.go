@@ -1,4 +1,8 @@
-package publicapi
+// Package ratelimit is the per-client request limiter shared by the explorer
+// API (on GET /transactions/{hash}/flow) and the public API (on every route).
+// It keys each request on the client's address, read from X-Forwarded-For only
+// as far as the configured proxies are trusted (see KeyConfig).
+package ratelimit
 
 import (
 	"encoding/json"
@@ -43,8 +47,9 @@ func mustParseTrustedProxies(list string) []netip.Prefix {
 	return p
 }
 
-// RateLimiter implements an IP-based sliding window rate limiter.
-type RateLimiter struct {
+// Limiter is a per-client fixed-window rate limiter: each key may make limit
+// requests in a window that starts at its first request.
+type Limiter struct {
 	limit  int
 	window time.Duration
 	store  sync.Map
@@ -68,12 +73,12 @@ type RateLimiter struct {
 	ignoredXFF atomic.Bool
 }
 
-// NewRateLimiter creates a rate limiter with the given request limit per
-// window duration. It trusts one proxy hop, only from loopback, private and
+// New creates a rate limiter with the given request limit per window
+// duration. It trusts one proxy hop, only from loopback, private and
 // shared-address peers (defaultProxyPeers), until SetTrustedHops or
 // SetTrustedProxies says otherwise.
-func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
-	rl := &RateLimiter{
+func New(limit int, window time.Duration) *Limiter {
+	rl := &Limiter{
 		limit:       limit,
 		window:      window,
 		trustedHops: 1,
@@ -87,7 +92,7 @@ func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
 // X-Forwarded-For (0 = clients connect directly), whatever the peer's address:
 // it replaces the default, which trusts one hop from loopback, private and
 // shared-address peers only. Negative values become 0. Call before serving.
-func (rl *RateLimiter) SetTrustedHops(n int) {
+func (rl *Limiter) SetTrustedHops(n int) {
 	if n < 0 {
 		n = 0
 	}
@@ -126,12 +131,12 @@ func ParseTrustedProxies(list string) ([]netip.Prefix, error) {
 // SetTrustedProxies sets the proxies whose X-Forwarded-For entries are
 // trusted. A non-empty list takes precedence over the hop count, the default
 // one included; nil restores the hop count. Call before serving.
-func (rl *RateLimiter) SetTrustedProxies(p []netip.Prefix) {
+func (rl *Limiter) SetTrustedProxies(p []netip.Prefix) {
 	rl.trustedProxies = p
 }
 
 // Middleware returns an HTTP middleware that enforces rate limiting.
-func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
+func (rl *Limiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := rl.clientIP(r)
 		now := time.Now()
@@ -166,6 +171,12 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(windowEnd.Unix(), 10))
 
 		if count > rl.limit {
+			// Whole seconds until this key's window resets, at least 1.
+			retry := int((windowEnd.Sub(now) + time.Second - 1) / time.Second)
+			if retry < 1 {
+				retry = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
 			json.NewEncoder(w).Encode(map[string]string{
@@ -192,7 +203,7 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 // service directly while trustedHops > 0 can send its own header and choose
 // its key. By default (hopPeers set) the hop is therefore trusted only from
 // loopback, private and shared-address peers; a public peer is the key.
-func (rl *RateLimiter) clientIP(r *http.Request) string {
+func (rl *Limiter) clientIP(r *http.Request) string {
 	if len(rl.trustedProxies) > 0 {
 		return rl.clientIPFromTrustedProxies(r)
 	}
@@ -221,7 +232,7 @@ func (rl *RateLimiter) clientIP(r *http.Request) string {
 // cannot choose its key. If the walk hits an entry that is not an IP, the
 // last address it trusted is used (a proxy's bucket, never a key the client
 // picked). If every entry is trusted, the leftmost one is the client.
-func (rl *RateLimiter) clientIPFromTrustedProxies(r *http.Request) string {
+func (rl *Limiter) clientIPFromTrustedProxies(r *http.Request) string {
 	peer := peerHost(r)
 	addr, err := netip.ParseAddr(peer)
 	if err != nil || !rl.isTrustedProxy(addr) {
@@ -243,7 +254,7 @@ func (rl *RateLimiter) clientIPFromTrustedProxies(r *http.Request) string {
 	return client.String()
 }
 
-func (rl *RateLimiter) isTrustedProxy(a netip.Addr) bool {
+func (rl *Limiter) isTrustedProxy(a netip.Addr) bool {
 	return inPrefixes(a, rl.trustedProxies)
 }
 
@@ -262,7 +273,7 @@ func inPrefixes(a netip.Addr, prefixes []netip.Prefix) bool {
 // sending its own header, or a proxy that is not configured, in which case
 // every client behind it shares its bucket. Only the peer address is logged,
 // never the header.
-func (rl *RateLimiter) noteIgnoredXFF(r *http.Request, peer string) {
+func (rl *Limiter) noteIgnoredXFF(r *http.Request, peer string) {
 	if r.Header.Get("X-Forwarded-For") == "" || !rl.ignoredXFF.CompareAndSwap(false, true) {
 		return
 	}
@@ -290,7 +301,7 @@ func peerHost(r *http.Request) string {
 	return host
 }
 
-func (rl *RateLimiter) cleanup() {
+func (rl *Limiter) cleanup() {
 	ticker := time.NewTicker(rl.window)
 	defer ticker.Stop()
 	for range ticker.C {

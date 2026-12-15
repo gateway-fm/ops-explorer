@@ -394,8 +394,12 @@ func TestLLMMD_RateLimited(t *testing.T) {
 	if w := mdGet(s, "/llms.txt"); w.Code != 200 {
 		t.Fatalf("first request: %d", w.Code)
 	}
-	if w := mdGet(s, "/tx/"+mdTxHash+"/llm.md"); w.Code != http.StatusTooManyRequests {
+	w := mdGet(s, "/tx/"+mdTxHash+"/llm.md")
+	if w.Code != http.StatusTooManyRequests {
 		t.Fatalf("second request: %d, want 429 (shared public-API limit)", w.Code)
+	}
+	if w.Header().Get("Retry-After") == "" {
+		t.Error("429 without Retry-After")
 	}
 }
 

@@ -1,6 +1,6 @@
-package publicapi
+package ratelimit
 
-// TDD for the public-api rate limiter (audit W-4, counter-race half).
+// TDD for the shared rate limiter (audit W-4, counter-race half).
 //
 // These tests assert the CORRECT behavior of the limiter:
 //   - enforcement: the first `limit` requests in a window pass; the next is 429.
@@ -23,6 +23,8 @@ package publicapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -48,7 +50,7 @@ func tcDoReq(h http.Handler, remoteAddr string) *httptest.ResponseRecorder {
 
 func TestRateLimiterEnforcesLimit(t *testing.T) {
 	// Contract: with limit=3, requests 1..3 pass (200) and request 4 is 429.
-	rl := NewRateLimiter(3, time.Minute)
+	rl := New(3, time.Minute)
 	h := rl.Middleware(tcOKHandler())
 
 	const addr = "203.0.113.7:5555"
@@ -66,7 +68,7 @@ func TestRateLimiterWindowReset(t *testing.T) {
 	// Contract: once the window elapses, the bucket resets and requests pass
 	// again. Use a short window and sleep past it.
 	const window = 40 * time.Millisecond
-	rl := NewRateLimiter(1, window)
+	rl := New(1, window)
 	h := rl.Middleware(tcOKHandler())
 
 	const addr = "203.0.113.8:5555"
@@ -87,7 +89,7 @@ func TestRateLimiterWindowReset(t *testing.T) {
 func TestRateLimiterPerKeyIsolation(t *testing.T) {
 	// Contract: distinct RemoteAddr values get independent buckets. Exhausting
 	// one key's bucket must not affect another key.
-	rl := NewRateLimiter(1, time.Minute)
+	rl := New(1, time.Minute)
 	h := rl.Middleware(tcOKHandler())
 
 	const addrA = "198.51.100.1:1111"
@@ -114,7 +116,7 @@ func TestRateLimiterConcurrentSameKey(t *testing.T) {
 	// in one window, exactly limit succeed once the counter is correct).
 	const limit = 50
 	const concurrent = 400
-	rl := NewRateLimiter(limit, time.Minute)
+	rl := New(limit, time.Minute)
 	h := rl.Middleware(tcOKHandler())
 
 	const addr = "192.0.2.50:9999"
@@ -158,7 +160,7 @@ func TestRateLimiterConcurrentDistinctKeys(t *testing.T) {
 	// different RemoteAddr values must each get their own bucket without racing
 	// the sync.Map / per-entry state.
 	const limit = 1
-	rl := NewRateLimiter(limit, time.Minute)
+	rl := New(limit, time.Minute)
 	h := rl.Middleware(tcOKHandler())
 
 	const keys = 200
@@ -207,7 +209,7 @@ func itoa3(n int) string {
 // tcKey returns the limiter key for a request from peer with the given
 // X-Forwarded-For header lines.
 func tcKey(hops int, peer string, xff ...string) string {
-	rl := &RateLimiter{limit: 1, window: time.Minute, trustedHops: hops}
+	rl := &Limiter{limit: 1, window: time.Minute, trustedHops: hops}
 	req := httptest.NewRequest(http.MethodGet, "/llm.md", nil)
 	req.RemoteAddr = peer
 	for _, v := range xff {
@@ -251,7 +253,7 @@ func TestRateLimiterKeyHops(t *testing.T) {
 
 // A client rotating a forged leftmost XFF entry stays in one bucket.
 func TestRateLimiterForgedXFFDoesNotEscapeLimit(t *testing.T) {
-	rl := NewRateLimiter(2, time.Minute)
+	rl := New(2, time.Minute)
 	h := rl.Middleware(tcOKHandler())
 	codes := []int{}
 	for i, forged := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"} {
@@ -276,7 +278,7 @@ func tcKeyProxies(t *testing.T, proxies, peer string, xff ...string) string {
 		t.Fatalf("ParseTrustedProxies(%q): %v", proxies, err)
 	}
 	// trustedHops is deliberately non-zero: the proxy list must win over it.
-	rl := &RateLimiter{limit: 1, window: time.Minute, trustedHops: 1, trustedProxies: p}
+	rl := &Limiter{limit: 1, window: time.Minute, trustedHops: 1, trustedProxies: p}
 	req := httptest.NewRequest(http.MethodGet, "/llm.md", nil)
 	req.RemoteAddr = peer
 	for _, v := range xff {
@@ -342,7 +344,7 @@ func TestParseTrustedProxies(t *testing.T) {
 
 // With trusted proxies set, a direct caller rotating XFF stays in its own bucket.
 func TestRateLimiterTrustedProxiesDirectCallerCannotRotateKey(t *testing.T) {
-	rl := NewRateLimiter(2, time.Minute)
+	rl := New(2, time.Minute)
 	p, _ := ParseTrustedProxies("10.0.0.0/8")
 	rl.SetTrustedProxies(p)
 	h := rl.Middleware(tcOKHandler())
@@ -362,7 +364,7 @@ func TestRateLimiterTrustedProxiesDirectCallerCannotRotateKey(t *testing.T) {
 
 // --- Default client key (neither RATE_LIMIT_TRUSTED_PROXIES nor _HOPS set) ---
 
-func tcKeyFrom(rl *RateLimiter, peer string, xff ...string) string {
+func tcKeyFrom(rl *Limiter, peer string, xff ...string) string {
 	req := httptest.NewRequest(http.MethodGet, "/llm.md", nil)
 	req.RemoteAddr = peer
 	for _, v := range xff {
@@ -378,7 +380,7 @@ func tcKeyFrom(rl *RateLimiter, peer string, xff ...string) string {
 // choose its key whatever its own address. A caller that reaches the
 // published port from a public address is keyed on its own address.
 func TestRateLimiterDefaultKey(t *testing.T) {
-	rl := NewRateLimiter(1, time.Minute)
+	rl := New(1, time.Minute)
 	cases := []struct {
 		name string
 		peer string
@@ -407,7 +409,7 @@ func TestRateLimiterDefaultKey(t *testing.T) {
 // A private-network client behind the frontend's nginx rotating forged
 // X-Forwarded-For entries stays in one bucket under the default settings.
 func TestRateLimiterDefaultPrivateClientCannotRotateKey(t *testing.T) {
-	rl := NewRateLimiter(2, time.Minute)
+	rl := New(2, time.Minute)
 	h := rl.Middleware(tcOKHandler())
 	var last int
 	for _, forged := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"} {
@@ -427,7 +429,7 @@ func TestRateLimiterDefaultPrivateClientCannotRotateKey(t *testing.T) {
 // operator whose proxy has a public address learns to list it; a trusted
 // proxy's header is not.
 func TestRateLimiterNotesIgnoredXFF(t *testing.T) {
-	rl := NewRateLimiter(1, time.Minute)
+	rl := New(1, time.Minute)
 	tcKeyFrom(rl, "172.18.0.5:1", "198.51.100.7")
 	if rl.ignoredXFF.Load() {
 		t.Fatal("noted a trusted proxy's header")
@@ -445,7 +447,7 @@ func TestRateLimiterNotesIgnoredXFF(t *testing.T) {
 // A public direct caller rotating X-Forwarded-For stays in one bucket under
 // the default settings.
 func TestRateLimiterDefaultDirectCallerCannotRotateKey(t *testing.T) {
-	rl := NewRateLimiter(2, time.Minute)
+	rl := New(2, time.Minute)
 	h := rl.Middleware(tcOKHandler())
 	var last int
 	for _, forged := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"} {
@@ -463,7 +465,7 @@ func TestRateLimiterDefaultDirectCallerCannotRotateKey(t *testing.T) {
 
 // An explicit hop count (RATE_LIMIT_TRUSTED_HOPS) replaces the default list.
 func TestRateLimiterSetTrustedHopsReplacesDefault(t *testing.T) {
-	rl := NewRateLimiter(1, time.Minute)
+	rl := New(1, time.Minute)
 	rl.SetTrustedHops(0)
 	if got := tcKeyFrom(rl, "172.18.0.5:1", "198.51.100.7"); got != "172.18.0.5" {
 		t.Errorf("hops 0: key %q, want the peer", got)
@@ -471,5 +473,36 @@ func TestRateLimiterSetTrustedHopsReplacesDefault(t *testing.T) {
 	rl.SetTrustedHops(1)
 	if got := tcKeyFrom(rl, "198.51.100.9:1", "203.0.113.99"); got != "203.0.113.99" {
 		t.Errorf("hops 1: key %q, want the entry the proxy appended", got)
+	}
+}
+
+// Over the limit the response says when to come back (Retry-After, whole
+// seconds until the window resets) and nothing about the request or the key.
+func TestRateLimiterRejectionHasRetryAfterAndOpaqueBody(t *testing.T) {
+	rl := New(1, time.Minute)
+	h := rl.Middleware(tcOKHandler())
+
+	const addr = "203.0.113.7:5555"
+	ok := tcDoReq(h, addr)
+	if ok.Code != http.StatusOK {
+		t.Fatalf("first request: %d", ok.Code)
+	}
+	if v := ok.Header().Get("Retry-After"); v != "" {
+		t.Errorf("Retry-After %q on an allowed request", v)
+	}
+
+	w := tcDoReq(h, addr)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("second request: %d, want 429", w.Code)
+	}
+	secs, err := strconv.Atoi(w.Header().Get("Retry-After"))
+	if err != nil || secs < 1 || secs > 60 {
+		t.Errorf("Retry-After %q, want whole seconds in [1, 60]", w.Header().Get("Retry-After"))
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type %q", ct)
+	}
+	if body := strings.TrimSpace(w.Body.String()); body != `{"error":"rate limit exceeded"}` {
+		t.Errorf("body %q, want the opaque error", body)
 	}
 }

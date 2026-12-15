@@ -17,6 +17,7 @@ import (
 	"explorer/internal/chaininfo"
 	"explorer/internal/db"
 	"explorer/internal/publicapi"
+	"explorer/internal/ratelimit"
 	"explorer/internal/rpc"
 	"explorer/internal/version"
 	"explorer/pkg/log"
@@ -66,29 +67,12 @@ func main() {
 	// X-Forwarded-For (0 = key on the TCP peer), ignored when the list is set.
 	// Neither set: one hop, trusted only from loopback, private and
 	// shared-address peers (the frontend's nginx, an in-cluster ingress).
-	trustedProxies, err := publicapi.ParseTrustedProxies(os.Getenv("RATE_LIMIT_TRUSTED_PROXIES"))
+	rateLimitKey, err := ratelimit.ParseKeyConfig(os.Getenv("RATE_LIMIT_TRUSTED_PROXIES"), os.Getenv("RATE_LIMIT_TRUSTED_HOPS"))
 	if err != nil {
-		log.Fatal("RATE_LIMIT_TRUSTED_PROXIES is not valid", "error", err)
+		log.Fatal("invalid rate-limit key settings", "error", err)
 	}
-	trustedHops := -1 // unset
-	if v := os.Getenv("RATE_LIMIT_TRUSTED_HOPS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			trustedHops = n
-		} else {
-			log.Fatal("RATE_LIMIT_TRUSTED_HOPS must be a whole number >= 0", "value", v)
-		}
-		if len(trustedProxies) > 0 {
-			log.Warn("RATE_LIMIT_TRUSTED_HOPS is ignored because RATE_LIMIT_TRUSTED_PROXIES is set")
-		}
-	}
-	rateLimitKey := "X-Forwarded-For, one hop, from loopback/private/shared-address peers"
-	switch {
-	case len(trustedProxies) > 0:
-		rateLimitKey = "X-Forwarded-For from RATE_LIMIT_TRUSTED_PROXIES"
-	case trustedHops == 0:
-		rateLimitKey = "TCP peer"
-	case trustedHops > 0:
-		rateLimitKey = "X-Forwarded-For, RATE_LIMIT_TRUSTED_HOPS from the right"
+	if rateLimitKey.HopsIgnored() {
+		log.Warn("RATE_LIMIT_TRUSTED_HOPS is ignored because RATE_LIMIT_TRUSTED_PROXIES is set")
 	}
 
 	// Privacy mode (PRIVACY_MODE or PRIVACY_PROXY_URL set): the explorer
@@ -140,12 +124,7 @@ func main() {
 	}
 
 	server := publicapi.NewServer(provider, nil, chainInfo, port, rateLimit, rateWindow)
-	switch {
-	case len(trustedProxies) > 0:
-		server.SetTrustedProxies(trustedProxies)
-	case trustedHops >= 0:
-		server.SetTrustedProxyHops(trustedHops)
-	}
+	server.SetRateLimitKey(rateLimitKey)
 	server.SetPrivacyMode(privacyMode)
 	if privacyMode {
 		log.Info("privacy mode: chain data is not served here; only /health, /version and /api/v1/chain-info")
@@ -181,7 +160,7 @@ func main() {
 		cancel()
 	}()
 
-	log.Info("starting public API server", "port", port, "rateLimit", rateLimit, "rateWindow", rateWindow.String(), "rateLimitKey", rateLimitKey, "privacyMode", privacyMode)
+	log.Info("starting public API server", "port", port, "rateLimit", rateLimit, "rateWindow", rateWindow.String(), "rateLimitKey", rateLimitKey.String(), "privacyMode", privacyMode)
 	if err := server.Start(ctx); err != nil {
 		log.Fatal("server error", "error", err)
 	}

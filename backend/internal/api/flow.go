@@ -4,7 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"time"
 
+	"explorer/internal/ratelimit"
 	"explorer/internal/txflow"
 	"explorer/pkg/log"
 
@@ -26,6 +28,38 @@ func NormalizeTxHash(hash string) (string, bool) {
 // (or, in privacy mode, is outside the caller's visibility).
 func IsNotFound(err error) bool {
 	return errors.Is(err, errProviderNotFound) || errors.Is(err, txflow.ErrNotFound)
+}
+
+// The /flow limit a server built without one gets (tests, nil config). The
+// deployed defaults are config.DefaultFlowRateLimit and
+// config.DefaultFlowRateLimitWindow, which a test keeps equal to these.
+const (
+	defaultFlowRateLimit       = 60
+	defaultFlowRateLimitWindow = time.Minute
+)
+
+// flowRateLimiter returns the limiter for GET /transactions/{hash}/flow,
+// building it on first use from s.cfg (zero values take the defaults).
+// setupAPIRoutes runs once per mount (/api, /api/v1, /api/v2) and every mount
+// gets this one limiter, so a client has one bucket whichever path it calls.
+func (s *Server) flowRateLimiter() *ratelimit.Limiter {
+	if s.flowLimiter != nil {
+		return s.flowLimiter
+	}
+	limit, window := defaultFlowRateLimit, defaultFlowRateLimitWindow
+	var key ratelimit.KeyConfig
+	if s.cfg != nil {
+		if s.cfg.FlowRateLimit > 0 {
+			limit = s.cfg.FlowRateLimit
+		}
+		if s.cfg.FlowRateLimitWindow > 0 {
+			window = s.cfg.FlowRateLimitWindow
+		}
+		key = s.cfg.RateLimitKey
+	}
+	s.flowLimiter = ratelimit.New(limit, window)
+	key.Apply(s.flowLimiter)
+	return s.flowLimiter
 }
 
 // handleGetTransactionFlow returns the transaction as ordered plain-language steps.

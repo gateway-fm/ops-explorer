@@ -3,10 +3,21 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
+	"explorer/internal/ratelimit"
+
 	"github.com/spf13/viper"
+)
+
+// Default per-client limit on GET /api/transactions/{hash}/flow: one call
+// fans out to many reads, so it has a limit of its own. A person opens a few
+// flows a minute; the default leaves room for many people behind one address.
+const (
+	DefaultFlowRateLimit       = 60
+	DefaultFlowRateLimitWindow = time.Minute
 )
 
 type Config struct {
@@ -114,6 +125,15 @@ type Config struct {
 	L1DepositPollInterval time.Duration `mapstructure:"l1_deposit_poll_interval"`
 	L1DepositBatchSize    int           `mapstructure:"l1_deposit_batch_size"`
 	L1DepositStartBlock   uint64        `mapstructure:"l1_deposit_start_block"`
+
+	// FlowRateLimit is how many GET /api/transactions/{hash}/flow requests a
+	// client may make per FlowRateLimitWindow (FLOW_RATE_LIMIT,
+	// FLOW_RATE_LIMIT_WINDOW). Other routes are not limited.
+	FlowRateLimit       int           `mapstructure:"flow_rate_limit"`
+	FlowRateLimitWindow time.Duration `mapstructure:"flow_rate_limit_window"`
+	// RateLimitKey is how that limit tells clients apart
+	// (RATE_LIMIT_TRUSTED_PROXIES, RATE_LIMIT_TRUSTED_HOPS), as on the public API.
+	RateLimitKey ratelimit.KeyConfig `mapstructure:"-"`
 }
 
 func setDefaults(v *viper.Viper) {
@@ -176,6 +196,11 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("l1_deposit_poll_interval", "12s")
 	v.SetDefault("l1_deposit_batch_size", 1000)
 	v.SetDefault("l1_deposit_start_block", 0)
+
+	v.SetDefault("flow_rate_limit", DefaultFlowRateLimit)
+	v.SetDefault("flow_rate_limit_window", DefaultFlowRateLimitWindow.String())
+	v.SetDefault("rate_limit_trusted_proxies", "")
+	v.SetDefault("rate_limit_trusted_hops", "")
 }
 
 func Load() (*Config, error) {
@@ -275,6 +300,25 @@ func Load() (*Config, error) {
 	cfg.L1DepositBatchSize = v.GetInt("l1_deposit_batch_size")
 	cfg.L1DepositStartBlock = v.GetUint64("l1_deposit_start_block")
 
+	var err error
+	// Parsed strictly: viper turns an unparseable number into 0 without an
+	// error, which would hide a typo behind a different limit. Empty (an
+	// empty line in .env) means the default, as an empty variable does.
+	cfg.FlowRateLimit, cfg.FlowRateLimitWindow = DefaultFlowRateLimit, DefaultFlowRateLimitWindow
+	if limit := strings.TrimSpace(v.GetString("flow_rate_limit")); limit != "" {
+		if cfg.FlowRateLimit, err = strconv.Atoi(limit); err != nil {
+			return nil, fmt.Errorf("FLOW_RATE_LIMIT must be a whole number, got %q", limit)
+		}
+	}
+	if window := strings.TrimSpace(v.GetString("flow_rate_limit_window")); window != "" {
+		if cfg.FlowRateLimitWindow, err = time.ParseDuration(window); err != nil {
+			return nil, fmt.Errorf("FLOW_RATE_LIMIT_WINDOW must be a duration such as 1m or 30s, got %q", window)
+		}
+	}
+	if cfg.RateLimitKey, err = ratelimit.ParseKeyConfig(v.GetString("rate_limit_trusted_proxies"), v.GetString("rate_limit_trusted_hops")); err != nil {
+		return nil, err
+	}
+
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -322,6 +366,12 @@ func (c *Config) Validate() error {
 	}
 	if c.RPCRateLimit <= 0 {
 		return fmt.Errorf("RPC_RATE_LIMIT must be greater than 0")
+	}
+	if c.FlowRateLimit <= 0 {
+		return fmt.Errorf("FLOW_RATE_LIMIT must be greater than 0")
+	}
+	if c.FlowRateLimitWindow < time.Second {
+		return fmt.Errorf("FLOW_RATE_LIMIT_WINDOW must be at least 1s")
 	}
 	if c.EnableOPDeposits {
 		if c.L1RPCURL == "" {
