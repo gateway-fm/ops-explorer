@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useNavigate } from 'react-router-dom';
 import { renderWithProviders } from '../test/render';
@@ -9,9 +9,60 @@ import { TransactionDetail } from './TransactionDetail';
 // Focus: the tab-VISIBILITY logic (Flow always; Logs/Trace only when data exists),
 // plus restricted + not-found states (PLAN §6).
 
+// The signed-in viewer and the View as session, switchable mid-test.
+const viewer = vi.hoisted(() => ({
+  did: null as string | null,
+  viewAs: null as string | null,
+  authLoading: false,
+  listeners: new Set<() => void>(),
+}));
+
+vi.mock('../lib/auth', async (importOriginal) => {
+  const React = await import('react');
+  return {
+    ...(await importOriginal<typeof import('../lib/auth')>()),
+    useAuth: () => {
+      const subscribe = (cb: () => void) => { viewer.listeners.add(cb); return () => { viewer.listeners.delete(cb); }; };
+      const did = React.useSyncExternalStore(subscribe, () => viewer.did);
+      const isLoading = React.useSyncExternalStore(subscribe, () => viewer.authLoading);
+      return { auth: { did, expiresAt: null }, isAuthenticated: did !== null, isLoading };
+    },
+  };
+});
+
+vi.mock('../hooks/useImpersonation', async (importOriginal) => {
+  const React = await import('react');
+  return {
+    ...(await importOriginal<typeof import('../hooks/useImpersonation')>()),
+    // The API client sends the View as token with every read.
+    getImpersonationTokenHeader: () => viewer.viewAs,
+    useImpersonation: () => {
+      const token = React.useSyncExternalStore(
+        (cb) => { viewer.listeners.add(cb); return () => { viewer.listeners.delete(cb); }; },
+        () => viewer.viewAs,
+      );
+      return { session: null, token, isActive: token !== null };
+    },
+  };
+});
+
+function switchViewer(next: { did?: string | null; viewAs?: string | null; authLoading?: boolean }) {
+  act(() => {
+    if (next.did !== undefined) viewer.did = next.did;
+    if (next.viewAs !== undefined) viewer.viewAs = next.viewAs;
+    if (next.authLoading !== undefined) viewer.authLoading = next.authLoading;
+    viewer.listeners.forEach((l) => l());
+  });
+}
+
 describe('TransactionDetail', () => {
   const hash = '0x' + 'a'.repeat(64);
-  beforeEach(() => server.resetHandlers());
+  beforeEach(() => {
+    server.resetHandlers();
+    viewer.did = null;
+    viewer.viewAs = null;
+    viewer.authLoading = false;
+  });
 
   function mount(h = hash) {
     return renderWithProviders(<TransactionDetail />, { path: '/tx/:hash', initialEntries: [`/tx/${h}`] });
@@ -71,6 +122,88 @@ describe('TransactionDetail', () => {
     await userEvent.click(screen.getByTestId('tab-flow'));
     await waitFor(() => expect(screen.getByTestId('flow-step-text')).toHaveTextContent('The sender sent 1 ETH'));
     expect(flowCalls).toBe(1);
+  });
+
+  // Each viewer gets their own redaction of the transaction: starting View as, or
+  // signing in as someone else, reads the page again instead of showing what the
+  // previous viewer was allowed to see.
+  it('reads the transaction again for another viewer or View as session', async () => {
+    const seen: string[] = [];
+    let flowCalls = 0;
+    let txCalls = 0;
+    let transferCalls = 0;
+    let tokenCalls = 0;
+    const token = '0x' + '3'.repeat(40);
+    server.use(
+      http.get(`${API}/transactions/${hash}/transfers`, () => {
+        transferCalls++;
+        return HttpResponse.json({ data: [{ txHash: hash, logIndex: 0, blockNumber: 1, tokenAddress: token, from: '0x' + '1'.repeat(40), to: '0x' + '2'.repeat(40), value: '1', tokenType: 'ERC20' }], hasMore: false });
+      }),
+      http.get(`${API}/tokens/:addr`, ({ params }) => {
+        tokenCalls++;
+        return HttpResponse.json({ address: params.addr, symbol: 'T', decimals: 0 });
+      }),
+      http.get(`${API}/addresses/:addr/contract`, () => new HttpResponse(null, { status: 404 })),
+      http.get(`${API}/transactions/${hash}`, ({ request }) => {
+        txCalls++;
+        seen.push(request.headers.get('X-Impersonate-Token') ?? '');
+        return HttpResponse.json(makeTx(1, { hash }));
+      }),
+      http.get(`${API}/transactions/${hash}/flow`, () => {
+        flowCalls++;
+        const text = flowCalls === 1 ? 'Seen by the first viewer' : `Seen by viewer ${flowCalls}`;
+        return HttpResponse.json({
+          txHash: hash, status: 'success', currency: 'ETH', hasCallData: false, totalSteps: 1, truncated: false,
+          summary: text, participants: [],
+          steps: [{ index: 0, kind: 'value_transfer', depth: 0, from: '0x' + '1'.repeat(40), to: '0x' + '2'.repeat(40), value: '1', amount: '1', text }],
+        });
+      }),
+      ...txEndpoints(),
+    );
+    viewer.did = 'did:test:admin';
+    renderWithProviders(<TransactionDetail />, { path: '/tx/:hash', initialEntries: [`/tx/${hash}?tab=flow`] });
+    await waitFor(() => expect(screen.getByTestId('flow-step-text')).toHaveTextContent('Seen by the first viewer'));
+    await waitFor(() => expect(tokenCalls).toBe(1));
+    expect(txCalls).toBe(1);
+    expect(transferCalls).toBe(1);
+
+    switchViewer({ viewAs: 'view-as-token' });
+    await waitFor(() => expect(screen.getByTestId('flow-step-text')).toHaveTextContent('Seen by viewer 2'));
+    expect(screen.queryByText('Seen by the first viewer')).not.toBeInTheDocument();
+    expect(txCalls).toBe(2);
+    expect(seen).toEqual(['', 'view-as-token']);
+    // The lists and the token lookups are this viewer's too.
+    await waitFor(() => expect(tokenCalls).toBe(2));
+    expect(transferCalls).toBe(2);
+
+    switchViewer({ viewAs: null, did: 'did:test:other' });
+    await waitFor(() => expect(screen.getByTestId('flow-step-text')).toHaveTextContent('Seen by viewer 3'));
+    expect(txCalls).toBe(3);
+    await waitFor(() => expect(tokenCalls).toBe(3));
+    expect(transferCalls).toBe(3);
+  });
+
+  // Until the session is known nothing is read, so a signed-in page load reads
+  // each part once, as that viewer, instead of first as an anonymous one.
+  it('waits for the session before reading the transaction', async () => {
+    let txCalls = 0;
+    let transferCalls = 0;
+    server.use(
+      http.get(`${API}/transactions/${hash}`, () => { txCalls++; return HttpResponse.json(makeTx(1, { hash })); }),
+      http.get(`${API}/transactions/${hash}/transfers`, () => { transferCalls++; return HttpResponse.json({ data: [], hasMore: false }); }),
+      ...txEndpoints(),
+    );
+    viewer.authLoading = true;
+    mount();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(txCalls).toBe(0);
+    expect(transferCalls).toBe(0);
+    expect(screen.queryByText('Transaction not found')).not.toBeInTheDocument();
+
+    switchViewer({ authLoading: false, did: 'did:test:admin' });
+    await waitFor(() => expect(screen.getByTestId('tx-status')).toBeInTheDocument());
+    expect(txCalls).toBe(1);
+    expect(transferCalls).toBe(1);
   });
 
   it('shows an error state when the flow cannot be loaded', async () => {

@@ -12,6 +12,8 @@ import { AddressLabel } from '../components/AddressLabel';
 import { CallTraceTree } from '../components/CallTraceTree';
 import { ShowMore } from '../components/ShowMore';
 import { listCount, useTxListPages } from '../hooks/useTxListPages';
+import { useAuth } from '../lib/auth';
+import { useImpersonation } from '../hooks/useImpersonation';
 import { TransactionFlow } from '../components/TransactionFlow';
 
 import { PageHeader } from '../components/PageHeader';
@@ -76,36 +78,44 @@ function TransactionDetailView({ hash }: { hash?: string }) {
       return n;
     }, { replace: true });
   const [showMore, setShowMore] = useState(false);
+  // Every read on this page is cached per viewer: each signed-in user, and each
+  // View as session, gets its own redaction of the transaction, so switching
+  // must read it again instead of showing what the previous viewer was allowed
+  // to see. Null until the session is known: nothing is read before then, so
+  // nothing is cached under the wrong viewer.
+  const { isAuthenticated, isLoading: authLoading, auth } = useAuth();
+  const { token: viewAsToken } = useImpersonation();
+  const viewer = authLoading ? null : [isAuthenticated ? auth.did : null, viewAsToken];
 
   const { data: tx, isLoading, error } = useQuery({
-    queryKey: ['transaction', hash],
+    queryKey: ['transaction', hash, ...(viewer ?? [])],
     queryFn: () => api.getTransaction(hash!),
-    enabled: !!hash,
+    enabled: !!hash && viewer !== null,
     retry: false,
   });
 
   // One page of each list up front (the first pages of logs and internal calls
   // decide whether their tabs show); further pages only on "Show more".
-  const transferPages = useTxListPages('transfers', hash, api.getTransactionTransfers);
-  const logPages = useTxListPages('logs', hash, api.getTransactionLogs);
-  const internalPages = useTxListPages('internal', hash, api.getTransactionInternalTxs);
+  const transferPages = useTxListPages('transfers', hash, viewer, api.getTransactionTransfers);
+  const logPages = useTxListPages('logs', hash, viewer, api.getTransactionLogs);
+  const internalPages = useTxListPages('internal', hash, viewer, api.getTransactionInternalTxs);
   const transfers = transferPages.rows;
   const logs = logPages.rows;
   const internalTxs = internalPages.rows;
 
   // Fetched only while the Flow tab is open: the other tabs never pay for it.
   const { data: flow, isLoading: flowLoading, error: flowError } = useQuery({
-    queryKey: ['transaction-flow', hash],
+    queryKey: ['transaction-flow', hash, ...(viewer ?? [])],
     queryFn: () => api.getTransactionFlow(hash!),
-    enabled: !!hash && activeTab === 'flow',
+    enabled: !!hash && viewer !== null && activeTab === 'flow',
     retry: false,
   });
 
-  const tokenMap = useTokenMap((transfers || []).map(t => t.tokenAddress));
+  const tokenMap = useTokenMap((transfers || []).map(t => t.tokenAddress), viewer ?? []);
 
   // Batch check logic removed; visibility metadata is now attached directly to API responses
 
-  if (isLoading) return <StateMessage variant="loading" />;
+  if (isLoading || viewer === null) return <StateMessage variant="loading" />;
   if (error && error instanceof Error && (error.message.includes('403') || error.message.includes('500'))) {
     return (
       <div className="space-y-6">
