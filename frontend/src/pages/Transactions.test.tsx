@@ -6,7 +6,7 @@ import { renderWithProviders } from '../test/render';
 import { API, http, HttpResponse, makeTx, server } from '../test/msw';
 import { Transactions } from './Transactions';
 
-const session = vi.hoisted(() => ({ isActive: false, token: null as string | null, did: 'did:viewer' }));
+const session = vi.hoisted(() => ({ isActive: false, restoring: false, token: null as string | null, did: 'did:viewer' }));
 vi.mock('../lib/auth', () => ({ useAuth: () => ({ isAuthenticated: true, auth: { did: session.did } }) }));
 vi.mock('../hooks/useImpersonation', () => ({ useImpersonation: () => session, getImpersonationTokenHeader: () => session.token }));
 
@@ -24,6 +24,7 @@ function grantHandlers(level = 'full', methods = ['transaction_history']) {
 describe('Transactions disclosure composition', () => {
   beforeEach(() => {
     session.isActive = false;
+    session.restoring = false;
     session.token = null;
     session.did = 'did:viewer';
     server.use(...grantHandlers(), http.get(`${API}/addresses/:address/contract`, () => HttpResponse.json({ isVerified: false })));
@@ -231,6 +232,7 @@ describe('Transactions disclosure composition', () => {
   });
 
   it('suppresses grants while a View-as URL is being restored', async () => {
+    session.restoring = true;
     const addresses = vi.fn(() => HttpResponse.json({ disclosed_addresses: [] }));
     server.use(http.get(`${API}/privacy/viewable-addresses`, addresses));
     renderWithProviders(<Transactions />, { initialEntries: ['/transactions?as=restoring'] });

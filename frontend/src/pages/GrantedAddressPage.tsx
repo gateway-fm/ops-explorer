@@ -1,13 +1,12 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useParams, Link, useSearchParams } from 'react-router-dom';
+import { useParams, Link } from 'react-router-dom';
 import { api } from '../lib/api';
 import { disclosureQueryOptions, isDisclosureReady } from '../lib/disclosureQuery';
 import type { PseudonymizedTransaction, GrantedAddressResponse } from '../lib/api';
 import { formatWei, formatTimestamp, getNetworkCurrency } from '../lib/utils';
 import { useAuth } from '../lib/auth';
 import { useImpersonation } from '../hooks/useImpersonation';
-import { viewAsTokenFromParams } from '../lib/viewAs';
 import { grantLink } from './Transactions.disclosure';
 import { redirectToLogin } from '../lib/login';
 import { PageHeader } from '../components/PageHeader';
@@ -62,9 +61,8 @@ function getAvailableTabs(data: GrantedAddressResponse): TabId[] {
 export function GrantedAddressPage() {
   const { grantId, addressId } = useParams<{ grantId: string; addressId: string }>();
   const { isAuthenticated, isLoading: authLoading, auth } = useAuth();
-  const { isActive } = useImpersonation();
-  const [searchParams] = useSearchParams();
-  const viewingAs = isActive || viewAsTokenFromParams(searchParams) !== null;
+  const { isActive, restoring } = useImpersonation();
+  const viewingAs = isActive || restoring;
   const [activeTab, setActiveTab] = useState<TabId | null>(null);
   const [activityOffset, setActivityOffset] = useState(0);
   const activityLimit = 25;

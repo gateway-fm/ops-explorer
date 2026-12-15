@@ -19,7 +19,7 @@ describe('useChainStats', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const auth = { did: 'did:test:viewer', expiresAt: 123 };
     mocks.auth.mockReturnValue({ auth, isLoading: true });
-    mocks.impersonation.mockReturnValue({ session: null });
+    mocks.impersonation.mockReturnValue({ session: null, restoring: false });
     mocks.getStats.mockResolvedValue({ totalTransactions: 12 });
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -31,13 +31,14 @@ describe('useChainStats', () => {
     rerender();
     await waitFor(() => expect(result.current.data?.totalTransactions).toBe(12));
 
-    window.history.replaceState(null, '', '/?as=view-as-token');
+    mocks.impersonation.mockReturnValue({ session: null, restoring: true });
     rerender();
     expect(result.current.data).toBeUndefined();
     expect(mocks.getStats).toHaveBeenCalledTimes(1);
 
     mocks.impersonation.mockReturnValue({
       session: { token: 'view-as-token', targetDID: 'did:test:target', orgID: 'org', expiresAt: new Date(5000) },
+      restoring: false,
     });
     mocks.getStats.mockResolvedValue({ totalTransactions: 3 });
     rerender();
@@ -47,33 +48,12 @@ describe('useChainStats', () => {
     expect(JSON.stringify(client.getQueryCache().getAll().map((query) => query.queryKey))).not.toContain('view-as-token');
 
     mocks.auth.mockReturnValue({ auth: { did: null, expiresAt: null }, isLoading: false });
-    mocks.impersonation.mockReturnValue({ session: null });
-    window.history.replaceState(null, '', '/');
+    mocks.impersonation.mockReturnValue({ session: null, restoring: false });
     mocks.getStats.mockResolvedValue({ totalTransactions: 0 });
     rerender();
     expect(result.current.data).toBeUndefined();
     await waitFor(() => expect(result.current.data?.totalTransactions).toBe(0));
     expect(mocks.getStats).toHaveBeenLastCalledWith(null, expect.any(AbortSignal));
-    client.clear();
-  });
-
-  // ImpersonationProvider ignores an empty ?as= and never creates a session,
-  // so treating it as a pending View-as would hold the stats back forever.
-  it('treats an empty ?as= as no View-as and fetches the viewer stats', async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    mocks.auth.mockReturnValue({ auth: { did: 'did:test:viewer', expiresAt: 1 }, isLoading: false });
-    mocks.impersonation.mockReturnValue({ session: null });
-    mocks.getStats.mockReset();
-    mocks.getStats.mockResolvedValue({ totalTransactions: 7 });
-    window.history.replaceState(null, '', '/?as=');
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    );
-    const { result } = renderHook(() => useChainStats(), { wrapper });
-    await waitFor(() => expect(result.current.data?.totalTransactions).toBe(7));
-    expect(mocks.getStats).toHaveBeenCalledWith(null, expect.any(AbortSignal));
-    expect(JSON.stringify(client.getQueryCache().getAll().map((query) => query.queryKey))).not.toContain('pending-view-as');
-    window.history.replaceState(null, '', '/');
     client.clear();
   });
 });
