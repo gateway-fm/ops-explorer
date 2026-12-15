@@ -65,8 +65,8 @@ The public API is available at `http://localhost:8082` by default.
 
 ## Rate limiting
 
-All requests are rate-limited by client IP address using a sliding window algorithm.
-**Default: 100 requests per minute.**
+All requests are rate-limited by client IP address, in a fixed window that
+starts at each client's first request. **Default: 100 requests per minute.**
 
 The client IP is chosen in one of three ways.
 

@@ -546,8 +546,9 @@ func (s *Server) setupAPIRoutes(r chi.Router) {
 		r.Get("/{hash}/logs", s.handleGetTransactionLogs)
 		r.Get("/{hash}/internal", s.handleGetTransactionInternalTxs)
 		// One call fans out to many reads (the transaction, every page of its
-		// lists, a lookup per token and contract), so it is limited per client.
-		r.With(s.flowRateLimiter().Middleware).Get("/{hash}/flow", s.handleGetTransactionFlow)
+		// lists, a lookup per token and contract), so it is limited per
+		// signed-in viewer, or per address for anonymous callers.
+		r.With(s.flowRateLimit).Get("/{hash}/flow", s.handleGetTransactionFlow)
 	})
 
 	r.Route("/addresses/{address}", func(r chi.Router) {

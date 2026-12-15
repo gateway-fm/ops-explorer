@@ -119,24 +119,38 @@ The limit applies in both standalone and privacy mode.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `FLOW_RATE_LIMIT` | `60` | Flow requests one client may make per window. A whole number above 0. |
+| `FLOW_RATE_LIMIT` | `60` | Flow requests one client (a signed-in account, or an anonymous caller's address) may make per window. A whole number above 0. |
 | `FLOW_RATE_LIMIT_WINDOW` | `1m` | Length of the window, at least `1s` (for example `30s`, `1m`, `5m`). |
-| `RATE_LIMIT_TRUSTED_PROXIES` | — | Comma-separated CIDRs (or single IPs) of the proxies in front of the API. `X-Forwarded-For` is read only from these peers. Same meaning as on the [public API](../../api/public-api/#rate-limiting). |
+| `RATE_LIMIT_TRUSTED_PROXIES` | — | Comma-separated CIDRs (or single IPs) of the proxies in front of the API, used to find an anonymous caller's address. `X-Forwarded-For` is read only from these peers. Same meaning as on the [public API](../../api/public-api/#rate-limiting). |
 | `RATE_LIMIT_TRUSTED_HOPS` | — | Number of proxies in front of the API that append to `X-Forwarded-For`, trusted from any peer; `0` keys on the TCP peer. Ignored when `RATE_LIMIT_TRUSTED_PROXIES` is set. Same meaning as on the [public API](../../api/public-api/#rate-limiting). |
 
 An invalid value in any of these stops the API at startup. An empty value means
 the default.
 
 The default lets one person open the Flow tab once a second for a whole
-minute, far more than anyone reads. People who reach the explorer from one
-address (an office network, a VPN) share that address's limit; lower or raise
-it to suit. Over the limit the API answers `429 Too Many Requests` with a
-`Retry-After` header (seconds until the limit resets) and the body
-`{"error":"rate limit exceeded"}`, and the Flow tab shows that the flow is not
-available.
+minute, far more than anyone reads. Over the limit the API answers
+`429 Too Many Requests` with a `Retry-After` header (seconds until the limit
+resets) and the body `{"error":"rate limit exceeded"}`, and the Flow tab shows
+that the flow is not available.
 
-The client is told apart by address, with the same rules as the public API (see
-[Rate limiting](../../api/public-api/#rate-limiting)):
+**Who counts as one client.**
+
+- **Signed-in users (privacy mode).** Each signed-in account has its own limit,
+  whatever address it comes from, so users behind one load balancer, ingress or
+  office network never share one. In View as, requests count against the admin's
+  own account, not the user being viewed. A request counts against an account
+  only after the Open Privacy Suite has accepted its session, so a made-up
+  session is refused and never uses up, or reveals, an account's limit. An
+  expired or unreadable session counts as anonymous. With `SSO_JWKS_URL` set,
+  the API also checks the session's signature itself; a session that fails that
+  check counts as anonymous too.
+- **Anonymous callers, and everyone in standalone mode.** These are told apart by
+  address, with the same rules as the public API (see
+  [Rate limiting](../../api/public-api/#rate-limiting)). People who reach the
+  explorer anonymously from one address (an office network, a VPN) share that
+  address's limit.
+
+How the API finds an anonymous caller's address:
 
 - **Default.** With neither `RATE_LIMIT_TRUSTED_*` variable set, the API trusts
   the one address the proxy in front of it (the frontend's nginx, or an ingress
@@ -145,9 +159,10 @@ The client is told apart by address, with the same rules as the public API (see
 - **More than one proxy.** If requests pass through another proxy before the
   frontend's nginx (a load balancer, an ingress, a TLS proxy on the host), list
   every proxy in `RATE_LIMIT_TRUSTED_PROXIES`, including the frontend's nginx
-  (its container network range). Otherwise every client behind the outer proxy
-  shares one limit. Leaving the nginx out is worse: its header is then ignored
-  and every client shares the nginx's limit.
+  (its container network range). Otherwise every anonymous caller behind the
+  outer proxy shares one limit (signed-in users are not affected). Leaving the
+  nginx out is worse: its header is then ignored and every anonymous caller
+  shares the nginx's limit.
 - **Direct access.** The base Compose file publishes the API's port. A caller
   that reaches that port directly from a loopback or private address, or through
   something that rewrites the source address (Docker's userland proxy, a
@@ -155,4 +170,4 @@ The client is told apart by address, with the same rules as the public API (see
   own `X-Forwarded-For` and choose its key. Do not publish the API's port in
   production: only the frontend needs to be reachable.
 
-The API logs the rule it uses at startup (`transaction flow rate limit ... key=...`).
+The API logs the rule it uses at startup (`transaction flow rate limit ... key=... perAccount=...`).

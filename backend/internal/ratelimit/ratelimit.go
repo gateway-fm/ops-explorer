@@ -135,58 +135,82 @@ func (rl *Limiter) SetTrustedProxies(p []netip.Prefix) {
 	rl.trustedProxies = p
 }
 
-// Middleware returns an HTTP middleware that enforces rate limiting.
+// Middleware returns an HTTP middleware that enforces rate limiting, keyed on
+// the client's address (see clientIP).
 func (rl *Limiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := rl.clientIP(r)
-		now := time.Now()
-
-		val, _ := rl.store.LoadOrStore(ip, &clientEntry{
-			count:     0,
-			windowEnd: now.Add(rl.window),
-		})
-		entry := val.(*clientEntry)
-
-		// Mutate count/windowEnd under the entry lock and snapshot the values
-		// for use after unlocking. Without this the read-modify-write races
-		// across concurrent requests for the same key (W-4).
-		entry.mu.Lock()
-		// Reset window if expired.
-		if now.After(entry.windowEnd) {
-			entry.count = 0
-			entry.windowEnd = now.Add(rl.window)
-		}
-		entry.count++
-		count := entry.count
-		windowEnd := entry.windowEnd
-		entry.mu.Unlock()
-
-		remaining := rl.limit - count
-		if remaining < 0 {
-			remaining = 0
-		}
-
-		w.Header().Set("X-RateLimit-Limit", strconv.Itoa(rl.limit))
-		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(windowEnd.Unix(), 10))
-
-		if count > rl.limit {
-			// Whole seconds until this key's window resets, at least 1.
-			retry := int((windowEnd.Sub(now) + time.Second - 1) / time.Second)
-			if retry < 1 {
-				retry = 1
-			}
-			w.Header().Set("Retry-After", strconv.Itoa(retry))
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusTooManyRequests)
-			json.NewEncoder(w).Encode(map[string]string{
-				"error": "rate limit exceeded",
-			})
+		d := rl.Take(rl.clientIP(r))
+		d.WriteHeaders(w)
+		if !d.Allowed() {
+			d.Reject(w)
 			return
 		}
-
 		next.ServeHTTP(w, r)
 	})
+}
+
+// Decision is the result of counting one request against a key. Only Take
+// makes one; the zero value is not a decision.
+type Decision struct {
+	limit      int
+	remaining  int
+	reset      time.Time
+	retryAfter int // whole seconds until the window resets; 0 when allowed
+}
+
+// Allowed reports whether the request is within the limit.
+func (d Decision) Allowed() bool { return d.retryAfter == 0 }
+
+// WriteHeaders sets the X-RateLimit-* response headers.
+func (d Decision) WriteHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(d.limit))
+	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(d.remaining))
+	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(d.reset.Unix(), 10))
+}
+
+// Reject writes the over-limit response: 429, Retry-After and an opaque body.
+func (d Decision) Reject(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", strconv.Itoa(max(d.retryAfter, 1)))
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusTooManyRequests)
+	json.NewEncoder(w).Encode(map[string]string{
+		"error": "rate limit exceeded",
+	})
+}
+
+// Take counts one request against key and reports whether it is within the
+// limit. Middleware uses it with the client's address; a caller that chooses
+// its own key (for example a signed-in account) must not choose one that
+// looks like an address, so the two never share a bucket.
+func (rl *Limiter) Take(key string) Decision {
+	now := time.Now()
+
+	val, _ := rl.store.LoadOrStore(key, &clientEntry{
+		count:     0,
+		windowEnd: now.Add(rl.window),
+	})
+	entry := val.(*clientEntry)
+
+	// Mutate count/windowEnd under the entry lock and snapshot the values
+	// for use after unlocking. Without this the read-modify-write races
+	// across concurrent requests for the same key (W-4).
+	entry.mu.Lock()
+	// Reset window if expired.
+	if now.After(entry.windowEnd) {
+		entry.count = 0
+		entry.windowEnd = now.Add(rl.window)
+	}
+	entry.count++
+	count := entry.count
+	windowEnd := entry.windowEnd
+	entry.mu.Unlock()
+
+	d := Decision{limit: rl.limit, remaining: max(rl.limit-count, 0), reset: windowEnd}
+	if count > rl.limit {
+		// Whole seconds until this key's window resets, at least 1.
+		d.retryAfter = max(int((windowEnd.Sub(now)+time.Second-1)/time.Second), 1)
+	}
+	return d
 }
 
 // clientIP is the rate-limit key.
