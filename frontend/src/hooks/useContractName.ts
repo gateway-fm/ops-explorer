@@ -44,3 +44,11 @@ export function getCachedContractName(address: string | undefined | null): strin
 export function setCachedContractName(address: string, name: string | null): void {
   contractNameCache[address.toLowerCase()] = name;
 }
+
+// Drops every cached name. In privacy mode a contract's name depends on the
+// viewer, so the cache must not outlive a change of viewer.
+export function clearContractNameCache(): void {
+  for (const address of Object.keys(contractNameCache)) {
+    delete contractNameCache[address];
+  }
+}
