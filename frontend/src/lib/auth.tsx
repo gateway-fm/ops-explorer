@@ -1,10 +1,18 @@
-import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
 import { api } from './api';
 
 interface AuthState {
   authenticated: boolean;
   did: string | null;
   expiresAt: number | null;
+}
+
+/** Work that has to happen when the viewer logs out (e.g. ending View-as). */
+export interface LogoutStep {
+  /** Runs first, while the session cookie is still valid. Best effort: a failure does not stop the logout. */
+  beforeSignOut: () => Promise<void>;
+  /** Runs in the same state update that signs the viewer out. */
+  onSignOut: () => void;
 }
 
 interface AuthContextType {
@@ -15,6 +23,8 @@ interface AuthContextType {
   auth: AuthState;
   logout: () => Promise<void>;
   checkStatus: () => Promise<void>;
+  /** Adds a step to every logout; returns a function that removes it. */
+  registerLogoutStep: (step: LogoutStep) => () => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -48,13 +58,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     checkStatus();
   }, [checkStatus]);
 
+  const logoutSteps = useRef(new Set<LogoutStep>());
+  const registerLogoutStep = useCallback((step: LogoutStep) => {
+    logoutSteps.current.add(step);
+    return () => {
+      logoutSteps.current.delete(step);
+    };
+  }, []);
+
   const logout = useCallback(async () => {
+    const steps = [...logoutSteps.current];
+    await Promise.allSettled(steps.map(async (step) => step.beforeSignOut()));
     try {
       await api.auth.logout();
     } finally {
-      // The viewer change drops every cached query and refetches the mounted
-      // ones under the signed-out viewer (ViewerCacheReset).
+      // One update: the viewer changes once, and ViewerCacheReset drops every
+      // cached query and refetches the mounted ones as the signed-out viewer.
       setAuth({ authenticated: false, did: null, expiresAt: null });
+      for (const step of steps) step.onSignOut();
     }
   }, []);
 
@@ -67,6 +88,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         auth,
         logout,
         checkStatus,
+        registerLogoutStep,
       }}
     >
       {children}

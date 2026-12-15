@@ -48,6 +48,22 @@ export function ViewerCacheReset() {
 }
 
 /**
+ * Logging out also ends View-as. The session is revoked while the admin is
+ * still signed in (the BFF only revokes it for its owner; best effort), then
+ * cleared in the same update that signs the admin out, so the viewer changes
+ * once and nothing is sent with the old token afterwards.
+ */
+export function EndViewAsOnLogout() {
+  const { registerLogoutStep } = useAuth();
+  const { revokeForSignOut, clearForSignOut } = useImpersonation();
+  useEffect(
+    () => registerLogoutStep({ beforeSignOut: revokeForSignOut, onSignOut: clearForSignOut }),
+    [registerLogoutStep, revokeForSignOut, clearForSignOut],
+  );
+  return null;
+}
+
+/**
  * Keeps request identity and cached data in step with the viewer. Mount once,
  * inside AuthProvider and ImpersonationProvider, around the whole page tree.
  *
@@ -65,6 +81,7 @@ export function ViewerIdentitySync({ children }: { children: ReactNode }) {
   return (
     <>
       <ImpersonationTokenMirror />
+      <EndViewAsOnLogout />
       {children}
       <ViewerCacheReset />
     </>

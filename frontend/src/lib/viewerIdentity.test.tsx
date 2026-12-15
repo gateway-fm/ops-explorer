@@ -31,6 +31,10 @@ interface FakeBackend {
   statsTokens: Array<string | null>;
   /** View-as token header seen on each transactions-list request. */
   txListTokens: Array<string | null>;
+  /** Answer for DELETE /api/impersonation/:token (stopping View-as). */
+  stopReply: () => Reply;
+  /** Session-changing calls in the order they reached the backend. */
+  sessionCalls: string[];
 }
 
 let backend: FakeBackend;
@@ -49,6 +53,7 @@ function installFetch() {
         : { enabled: true, authenticated: false });
     }
     if (url.pathname === '/api/auth/logout') {
+      backend.sessionCalls.push(`logout as ${backend.sessionDID}`);
       backend.sessionDID = null;
       return Response.json({});
     }
@@ -61,7 +66,11 @@ function installFetch() {
       });
     }
     if (url.pathname === `/api/impersonation/${VIEW_AS_TOKEN}`) {
-      if (method === 'DELETE') return new Response(null, { status: 204 });
+      if (method === 'DELETE') {
+        // The BFF only revokes for the signed-in admin who started View-as.
+        backend.sessionCalls.push(`stop as ${backend.sessionDID}`);
+        return backend.stopReply();
+      }
       return Response.json({
         target_did: 'did:test:bob',
         org_id: 'org-1',
@@ -193,6 +202,8 @@ beforeEach(() => {
     addressTokens: [],
     statsTokens: [],
     txListTokens: [],
+    stopReply: () => new Response(null, { status: 204 }),
+    sessionCalls: [],
   };
   clearContractNameCache();
   installFetch();
@@ -340,5 +351,50 @@ describe('ViewerIdentitySync', () => {
     expect(probe()).toHaveTextContent('bob-tx');
     expect(backend.addressTokens.at(-1)).toBe(VIEW_AS_TOKEN);
     expect(cachedData(client)).not.toContain('alice');
+  });
+
+  it.each<[string, () => Reply]>([
+    ['revoked', () => new Response(null, { status: 204 })],
+    ['stop refused', () => new Response(null, { status: 500 })],
+    ['stop request fails', () => Promise.reject(new TypeError('network down'))],
+  ])('logging out during View-as ends it first (%s)', async (_label, stopReply) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    backend.stopReply = stopReply;
+    const client = newClient();
+    renderApp(client);
+    await waitFor(() => expect(screen.getByTestId('viewer')).toHaveTextContent(ALICE));
+    await act(async () => {
+      screen.getByText('start').click();
+    });
+    await waitFor(() => expect(probe()).toHaveTextContent('bob-tx'));
+    await waitFor(() => expect(screen.getByTestId('stats')).toHaveTextContent('3'));
+
+    const reset = vi.spyOn(client, 'resetQueries');
+    const after = {
+      address: backend.addressTokens.length,
+      stats: backend.statsTokens.length,
+      txList: backend.txListTokens.length,
+    };
+    await act(async () => {
+      screen.getByText('logout').click();
+    });
+    await waitFor(() => expect(screen.getByTestId('viewer')).toHaveTextContent('anonymous'));
+    await waitFor(() => expect(screen.getByTestId('stats')).toHaveTextContent('7'));
+    await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+
+    // The session is revoked while the admin is still signed in (the BFF
+    // only revokes for its owner), then the admin signs out.
+    expect(backend.sessionCalls).toEqual([`stop as ${ALICE}`, `logout as ${ALICE}`]);
+    expect(screen.getByTestId('view-as')).toHaveTextContent('off');
+    expect(new URLSearchParams(window.location.search).get('as')).toBeNull();
+    expect(getImpersonationTokenHeader()).toBeNull();
+    // No request carries the old token after the logout, and the viewer flips
+    // once: one reset, not one for View-as and another for logout.
+    expect(backend.addressTokens.slice(after.address)).not.toContain(VIEW_AS_TOKEN);
+    expect(backend.statsTokens.slice(after.stats)).not.toContain(VIEW_AS_TOKEN);
+    expect(backend.txListTokens.slice(after.txList)).not.toContain(VIEW_AS_TOKEN);
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(cachedData(client)).not.toContain('bob');
+    expect(cachedData(client)).not.toContain('"totalTransactions":3');
   });
 });

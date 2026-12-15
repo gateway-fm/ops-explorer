@@ -53,6 +53,16 @@ export interface ImpersonationContextValue {
   start: (targetDID: string, orgID: string) => Promise<void>;
   /** Revoke + clear current session. Safe to call when no session. */
   stop: () => Promise<void>;
+  /**
+   * Ending View-as on logout takes two steps around the sign-out, because
+   * the BFF only revokes a session for the signed-in admin who started it.
+   * revokeForSignOut revokes the current session while the session cookie
+   * is still valid; it is best effort and never throws. clearForSignOut then
+   * drops the session locally (token, URL, banner) in the same update that
+   * signs the viewer out. Both are no-ops when no session is active.
+   */
+  revokeForSignOut: () => Promise<void>;
+  clearForSignOut: () => void;
 }
 
 const ImpersonationContext = createContext<ImpersonationContextValue | undefined>(undefined);
@@ -118,26 +128,41 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const endLocally = useCallback(() => {
+    clearExpiryTimer();
+    restoreRequestRef.current?.abort();
+    clearSession();
+  }, [clearExpiryTimer, clearSession]);
+
+  const revoke = useCallback(async (token: string, opts: { silent?: boolean } = {}) => {
+    try {
+      await fetch(STOP_ENDPOINT(token), { method: 'DELETE', credentials: 'include' });
+    } catch (err) {
+      // Best-effort: revocation failure should not leave the UI stuck in
+      // view-as mode. The local session is cleared regardless.
+      if (!opts.silent) {
+        console.warn('impersonation: stop request failed', err);
+      }
+    }
+  }, []);
+
   const internalStop = useCallback(
     async (token: string | null, opts: { silent?: boolean } = {}) => {
       if (sessionTokenRef.current !== token) return;
-      clearExpiryTimer();
-      restoreRequestRef.current?.abort();
-      clearSession();
-      if (token) {
-        try {
-          await fetch(STOP_ENDPOINT(token), { method: 'DELETE', credentials: 'include' });
-        } catch (err) {
-          // Best-effort: revocation failure should not leave the UI stuck in
-          // view-as mode. We still clear the local session.
-          if (!opts.silent) {
-            console.warn('impersonation: stop request failed', err);
-          }
-        }
-      }
+      endLocally();
+      if (token) await revoke(token, opts);
     },
-    [clearExpiryTimer, clearSession]
+    [endLocally, revoke]
   );
+
+  const revokeForSignOut = useCallback(async () => {
+    const token = sessionTokenRef.current;
+    if (token) await revoke(token);
+  }, [revoke]);
+
+  const clearForSignOut = useCallback(() => {
+    if (sessionTokenRef.current !== null) endLocally();
+  }, [endLocally]);
 
   const stop = useCallback(async () => {
     setError(null);
@@ -299,8 +324,10 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
       error,
       start,
       stop,
+      revokeForSignOut,
+      clearForSignOut,
     }),
-    [session, restoring, error, start, stop]
+    [session, restoring, error, start, stop, revokeForSignOut, clearForSignOut]
   );
 
   return <ImpersonationContext.Provider value={value}>{children}</ImpersonationContext.Provider>;
