@@ -123,7 +123,7 @@ func expectedMDError(err error) *mdError {
 // handleNotFound answers unknown `…/llm.md` and `…/llms.txt` paths with a
 // Markdown 404, and everything else with the plain default 404.
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
-	if s.agentEndpoints && strings.HasSuffix(r.URL.Path, "/llm.md") || strings.HasSuffix(r.URL.Path, "/llms.txt") {
+	if s.AgentEndpointsEnabled() && (strings.HasSuffix(r.URL.Path, "/llm.md") || strings.HasSuffix(r.URL.Path, "/llms.txt")) {
 		s.writeMDError(w, r, newMDDoc(s.baseURL(r)), mdNotFound("There is no explorer page at `"+mdCodeSpan(r.URL.Path)+"`."))
 		return
 	}

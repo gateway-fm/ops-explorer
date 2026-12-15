@@ -14,6 +14,27 @@ same PostgreSQL database and RPC node as the explorer. Running it as a separate 
 provides crash isolation, independent scaling, zero-downtime deploys, and dedicated rate
 limiting. See [System Architecture](../../architecture/overview/) for the full picture.
 
+## Privacy mode
+
+The public API reads the indexer directly, past the Open Privacy Suite, so it
+applies no per-viewer redaction. In a privacy deployment it serves no chain
+data: with `PRIVACY_MODE` set to anything but `false`, or `PRIVACY_PROXY_URL`
+set, it answers only `/health`, `/version`, `/api/v1/version` and
+`/api/v1/chain-info` (node metadata the explorer API gives every caller too).
+Every other path answers `404` (other methods `405`), it never connects to the indexer
+(`INDEXER_URL` is ignored), and `AGENT_ENDPOINTS=true` stops it at startup.
+
+`docker-compose.privacy.yml` sets `PRIVACY_MODE=true` on the public API and
+does not publish its port. The explorer's data comes from the explorer API,
+through the Open Privacy Suite, and the frontend's API docs page sends its
+requests there too.
+
+:::caution
+Do not run the public API without `PRIVACY_MODE` in a privacy deployment, and
+do not route traffic to it: it would serve every block, transaction and
+address unredacted.
+:::
+
 ## Quick start
 
 ```bash
@@ -30,8 +51,9 @@ The public API is available at `http://localhost:8082` by default.
 | `PUBLIC_API_PORT` | `8082` | Port for the public API server |
 | `RATE_LIMIT` | `100` | Maximum requests per time window |
 | `RATE_LIMIT_WINDOW` | `1m` | Rate limit time window (e.g. `1m`, `30s`, `5m`) |
-| `RATE_LIMIT_TRUSTED_HOPS` | `1` | Proxies in front of the API that append to `X-Forwarded-For`. Ignored when `RATE_LIMIT_TRUSTED_PROXIES` is set. See [Rate limiting](#rate-limiting) |
-| `RATE_LIMIT_TRUSTED_PROXIES` | — | Comma-separated CIDRs (or single IPs) of the proxies in front of the API, for example `10.0.0.0/8,fd00::/8`. When set, `X-Forwarded-For` is read only from these peers. An invalid entry stops the service at startup. See [Rate limiting](#rate-limiting) |
+| `RATE_LIMIT_TRUSTED_PROXIES` | — | Comma-separated CIDRs (or single IPs) of the proxies in front of the API, for example `10.0.0.0/8,fd00::/8`. `X-Forwarded-For` is read only from these peers. An invalid entry stops the service at startup. See [Rate limiting](#rate-limiting) |
+| `RATE_LIMIT_TRUSTED_HOPS` | — | Number of proxies in front of the API that append to `X-Forwarded-For`, trusted from any peer; `0` keys on the TCP peer. Ignored when `RATE_LIMIT_TRUSTED_PROXIES` is set. See [Rate limiting](#rate-limiting) |
+| `PRIVACY_MODE` | `false` | Any value other than `false`, or `PRIVACY_PROXY_URL` set, turns on [privacy mode](#privacy-mode): only health, version and chain info are served. Set by `docker-compose.privacy.yml` |
 | `NETWORK_NAME` | — | Chain name in the title of the [Markdown pages](../llm-md/). The Compose files pass the same value the frontend gets as `VITE_NETWORK_NAME` |
 | `NETWORK_CURRENCY` | `ETH` | Native currency shown on the Markdown pages and in transaction flow text (`/api/v1/transactions/{hash}/flow`). The Compose files pass the same value the frontend gets as `VITE_NETWORK_CURRENCY` |
 | `EXPLORER_PUBLIC_URL` | — | Public origin used in Markdown page links. When unset, the request's host is used |
@@ -46,9 +68,25 @@ The public API is available at `http://localhost:8082` by default.
 All requests are rate-limited by client IP address using a sliding window algorithm.
 **Default: 100 requests per minute.**
 
-The client IP is chosen in one of two ways.
+The client IP is chosen in one of three ways.
 
-**Trusted proxies (recommended).** With `RATE_LIMIT_TRUSTED_PROXIES` set, the
+**Default: one hop from a local peer.** With neither variable below set, the
+API trusts one proxy, and only when the TCP peer has a loopback, private or
+shared address (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`, `100.64.0.0/10`, `::1`, `fc00::/7`), where the frontend's
+nginx and in-cluster ingresses run. The key is the address that proxy appended
+to `X-Forwarded-For`; entries further left are set by the client and ignored.
+A caller that reaches the API from a public address is keyed on its own
+address. A caller on one of those local ranges that reaches the API directly
+(not through the proxy), or arrives through something that rewrites the source
+address (Docker's userland proxy, a Kubernetes `LoadBalancer` with
+`externalTrafficPolicy: Cluster`), can still choose its key: list your proxies
+in `RATE_LIMIT_TRUSTED_PROXIES`, or do not publish the API's port. If your
+proxy has a public address, every client behind it shares its bucket until you
+list it; the API logs a warning the first time it ignores `X-Forwarded-For`
+from a peer it does not trust.
+
+**Trusted proxies.** With `RATE_LIMIT_TRUSTED_PROXIES` set, the
 API reads `X-Forwarded-For` only when the TCP peer is in one of the listed
 ranges. It then walks the header from the right, skipping entries that are
 trusted proxies too, and uses the first address that is not (the model of
@@ -57,23 +95,16 @@ the API directly is keyed on its own address, whatever it sends, so the API
 can be both published and proxied. List every proxy that appends to the header
 (ingress gateway, frontend nginx, any load balancer in front of them) and
 nothing else: a range that also holds clients lets those clients choose their
-key. No range is trusted by default.
+key.
 
-**Hop count (default when no proxies are listed).** The client IP comes from
-`X-Forwarded-For`, counted from the right: the API trusts `RATE_LIMIT_TRUSTED_HOPS` proxies (default `1`, an ingress such as an
-Envoy/Istio gateway or the frontend's nginx) and uses the address the outermost
-one appended. Entries further left are set by the client and are ignored. Set
-`RATE_LIMIT_TRUSTED_HOPS=0` when clients reach the API directly, with no proxy;
-the limiter then uses the TCP peer address. With too high a value, clients can
-choose their own key; with too low a value, every client shares the proxy's
-bucket.
-
-In this mode the limiter cannot tell a proxy from a client. If the API is
-reachable both directly and through a proxy, as in the Docker Compose files
-(port `8082` is published for the browser, and the frontend's nginx forwards
-the Markdown pages), a direct caller can send its own `X-Forwarded-For` and
-choose its key. Set `RATE_LIMIT_TRUSTED_PROXIES`, or expose the API only
-through the proxy.
+**Hop count.** With `RATE_LIMIT_TRUSTED_HOPS` set (and no proxy list), the
+client IP comes from `X-Forwarded-For`, counted from the right: the API trusts
+that many proxies and uses the address the outermost one appended. Entries
+further left are set by the client and are ignored. `0` uses the TCP peer
+address. With too high a value, clients can choose their own key; with too low
+a value, every client shares the proxy's bucket. This mode cannot tell a proxy
+from a client: if the API is also reachable directly, a direct caller can send
+its own `X-Forwarded-For` and choose its key.
 
 | Response header | Description |
 |--------|-------------|

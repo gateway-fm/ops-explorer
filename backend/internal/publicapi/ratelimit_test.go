@@ -359,3 +359,117 @@ func TestRateLimiterTrustedProxiesDirectCallerCannotRotateKey(t *testing.T) {
 		t.Fatalf("third request: %d, want 429", last)
 	}
 }
+
+// --- Default client key (neither RATE_LIMIT_TRUSTED_PROXIES nor _HOPS set) ---
+
+func tcKeyFrom(rl *RateLimiter, peer string, xff ...string) string {
+	req := httptest.NewRequest(http.MethodGet, "/llm.md", nil)
+	req.RemoteAddr = peer
+	for _, v := range xff {
+		req.Header.Add("X-Forwarded-For", v)
+	}
+	return rl.clientIP(req)
+}
+
+// By default the limiter trusts one proxy hop, and only from a peer with a
+// loopback, private or shared (CGNAT) address: the frontend's nginx on the
+// compose network, an in-cluster ingress. It keys on the address that proxy
+// appended, never on anything further left, so a client behind it cannot
+// choose its key whatever its own address. A caller that reaches the
+// published port from a public address is keyed on its own address.
+func TestRateLimiterDefaultKey(t *testing.T) {
+	rl := NewRateLimiter(1, time.Minute)
+	cases := []struct {
+		name string
+		peer string
+		xff  []string
+		want string
+	}{
+		{"public direct caller: XFF ignored", "198.51.100.9:1", []string{"203.0.113.99"}, "198.51.100.9"},
+		{"public IPv6 direct caller: XFF ignored", "[2001:db8::9]:1", []string{"203.0.113.99"}, "2001:db8::9"},
+		{"nginx on a compose network", "172.18.0.5:1", []string{"203.0.113.99, 198.51.100.7"}, "198.51.100.7"},
+		{"private client behind nginx", "172.18.0.5:1", []string{"203.0.113.99, 10.8.0.7"}, "10.8.0.7"},
+		{"in-cluster ingress", "10.1.2.3:1", []string{"198.51.100.7"}, "198.51.100.7"},
+		{"CGNAT-range proxy", "100.64.1.2:1", []string{"198.51.100.7"}, "198.51.100.7"},
+		{"loopback proxy", "127.0.0.1:1", []string{"198.51.100.7"}, "198.51.100.7"},
+		{"IPv6 unique-local proxy", "[fd12::1]:1", []string{"2001:db8::1"}, "2001:db8::1"},
+		{"IPv4-mapped private peer", "[::ffff:10.0.0.2]:1", []string{"198.51.100.7"}, "198.51.100.7"},
+		{"private peer, no XFF", "192.168.1.4:1", nil, "192.168.1.4"},
+		{"private peer, non-IP entry", "192.168.1.4:1", []string{"not-an-ip"}, "192.168.1.4"},
+	}
+	for _, c := range cases {
+		if got := tcKeyFrom(rl, c.peer, c.xff...); got != c.want {
+			t.Errorf("%s: key %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A private-network client behind the frontend's nginx rotating forged
+// X-Forwarded-For entries stays in one bucket under the default settings.
+func TestRateLimiterDefaultPrivateClientCannotRotateKey(t *testing.T) {
+	rl := NewRateLimiter(2, time.Minute)
+	h := rl.Middleware(tcOKHandler())
+	var last int
+	for _, forged := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"} {
+		req := httptest.NewRequest(http.MethodGet, "/llm.md", nil)
+		req.RemoteAddr = "172.18.0.5:4444"
+		req.Header.Set("X-Forwarded-For", forged+", 10.8.0.7")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		last = w.Code
+	}
+	if last != http.StatusTooManyRequests {
+		t.Fatalf("third request: %d, want 429", last)
+	}
+}
+
+// X-Forwarded-For from a peer the limiter does not trust is noted, so an
+// operator whose proxy has a public address learns to list it; a trusted
+// proxy's header is not.
+func TestRateLimiterNotesIgnoredXFF(t *testing.T) {
+	rl := NewRateLimiter(1, time.Minute)
+	tcKeyFrom(rl, "172.18.0.5:1", "198.51.100.7")
+	if rl.ignoredXFF.Load() {
+		t.Fatal("noted a trusted proxy's header")
+	}
+	tcKeyFrom(rl, "198.51.100.9:1")
+	if rl.ignoredXFF.Load() {
+		t.Fatal("noted a request without the header")
+	}
+	tcKeyFrom(rl, "198.51.100.9:1", "203.0.113.99")
+	if !rl.ignoredXFF.Load() {
+		t.Fatal("ignored header from an untrusted peer was not noted")
+	}
+}
+
+// A public direct caller rotating X-Forwarded-For stays in one bucket under
+// the default settings.
+func TestRateLimiterDefaultDirectCallerCannotRotateKey(t *testing.T) {
+	rl := NewRateLimiter(2, time.Minute)
+	h := rl.Middleware(tcOKHandler())
+	var last int
+	for _, forged := range []string{"203.0.113.1", "203.0.113.2", "203.0.113.3"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/blocks", nil)
+		req.RemoteAddr = "198.51.100.9:4444"
+		req.Header.Set("X-Forwarded-For", forged)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		last = w.Code
+	}
+	if last != http.StatusTooManyRequests {
+		t.Fatalf("third request: %d, want 429", last)
+	}
+}
+
+// An explicit hop count (RATE_LIMIT_TRUSTED_HOPS) replaces the default list.
+func TestRateLimiterSetTrustedHopsReplacesDefault(t *testing.T) {
+	rl := NewRateLimiter(1, time.Minute)
+	rl.SetTrustedHops(0)
+	if got := tcKeyFrom(rl, "172.18.0.5:1", "198.51.100.7"); got != "172.18.0.5" {
+		t.Errorf("hops 0: key %q, want the peer", got)
+	}
+	rl.SetTrustedHops(1)
+	if got := tcKeyFrom(rl, "198.51.100.9:1", "203.0.113.99"); got != "203.0.113.99" {
+		t.Errorf("hops 1: key %q, want the entry the proxy appended", got)
+	}
+}

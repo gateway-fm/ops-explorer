@@ -30,6 +30,10 @@ type Server struct {
 	// agentEndpoints turns on /llm.md, /llms.txt and /mcp (AGENT_ENDPOINTS).
 	// Off by default: those paths answer 404 until it is set.
 	agentEndpoints bool
+	// privacyMode: the deployment reads chain data through the Open Privacy
+	// Suite. This service reads the indexer directly, past it, so it then
+	// serves no chain data at all (see SetPrivacyMode).
+	privacyMode bool
 	// mdStatsTimeout overrides the stats read bound in tests; 0 = default.
 	mdStatsTimeout time.Duration
 }
@@ -79,70 +83,84 @@ func (s *Server) setupRoutes() {
 	s.router.Get("/version", s.handleVersion)
 
 	s.router.Route("/api/v1", func(r chi.Router) {
-		r.Get("/openapi.json", s.handleOpenAPISpec)
 		r.Get("/version", s.handleVersion)
-
-		// Blocks
-		r.Get("/blocks", s.handleGetBlocks)
-		r.Get("/blocks/latest", s.handleGetLatestBlock)
-		r.Get("/blocks/{number}", s.handleGetBlock)
-
-		// Transactions
-		r.Get("/transactions", s.handleGetTransactions)
-		r.Get("/transactions/{hash}", s.handleGetTransaction)
-		r.Get("/transactions/{hash}/logs", s.handleGetTransactionLogs)
-		r.Get("/transactions/{hash}/transfers", s.handleGetTransactionTransfers)
-		r.Get("/transactions/{hash}/internal", s.handleGetTransactionInternalTxs)
-		r.Get("/transactions/{hash}/flow", s.handleGetTransactionFlow)
-
-		// Addresses
-		r.Get("/addresses/{address}", s.handleGetAddress)
-		r.Get("/addresses/{address}/transactions", s.handleGetAddressTransactions)
-		r.Get("/addresses/{address}/transfers", s.handleGetAddressTransfers)
-		r.Get("/addresses/{address}/balances", s.handleGetAddressTokenBalances)
-		r.Get("/addresses/{address}/internal", s.handleGetAddressInternalTxs)
-		r.Get("/addresses/{address}/logs", s.handleGetAddressLogs)
-		r.Get("/addresses/{address}/contract", s.handleGetContract)
-
-		// Tokens
-		r.Get("/tokens", s.handleGetTokens)
-		r.Get("/tokens/{address}", s.handleGetToken)
-		r.Get("/tokens/{address}/holders", s.handleGetTokenHolders)
-		r.Get("/tokens/{address}/transfers", s.handleGetTokenTransfers)
-
-		// Token Transfers
-		r.Get("/token-transfers", s.handleGetAllTransfers)
-
-		// Accounts
-		r.Get("/accounts", s.handleGetAccounts)
-
-		// Search
-		r.Get("/search", s.handleSearch)
-		r.Get("/search/suggestions", s.handleSearchSuggestions)
-
-		// Stats
-		r.Get("/stats", s.handleGetStats)
-		r.Get("/stats/tx-history", s.handleGetTransactionHistory)
-		r.Get("/gas", s.handleGetGasPrices)
+		// Node metadata (chain ID, latest block, client version); the Explorer
+		// API serves the same to every caller, so it stays on in privacy mode.
 		r.Get("/chain-info", s.handleGetChainInfo)
-		r.Get("/sync", s.handleGetSyncStatus)
 
-		// Charts
-		r.Route("/charts", func(r chi.Router) {
-			r.Get("/counters", s.handleGetChartCounters)
-			r.Get("/lines", s.handleGetChartLines)
-			r.Get("/lines/{id}", s.handleGetChartLine)
+		// Everything below reads the indexer: 404 in privacy mode.
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireStandalone)
+			s.setupChainDataRoutes(r)
 		})
+	})
+}
+
+// setupChainDataRoutes registers the /api/v1 routes that read the indexer.
+func (s *Server) setupChainDataRoutes(r chi.Router) {
+	r.Get("/openapi.json", s.handleOpenAPISpec)
+
+	// Blocks
+	r.Get("/blocks", s.handleGetBlocks)
+	r.Get("/blocks/latest", s.handleGetLatestBlock)
+	r.Get("/blocks/{number}", s.handleGetBlock)
+
+	// Transactions
+	r.Get("/transactions", s.handleGetTransactions)
+	r.Get("/transactions/{hash}", s.handleGetTransaction)
+	r.Get("/transactions/{hash}/logs", s.handleGetTransactionLogs)
+	r.Get("/transactions/{hash}/transfers", s.handleGetTransactionTransfers)
+	r.Get("/transactions/{hash}/internal", s.handleGetTransactionInternalTxs)
+	r.Get("/transactions/{hash}/flow", s.handleGetTransactionFlow)
+
+	// Addresses
+	r.Get("/addresses/{address}", s.handleGetAddress)
+	r.Get("/addresses/{address}/transactions", s.handleGetAddressTransactions)
+	r.Get("/addresses/{address}/transfers", s.handleGetAddressTransfers)
+	r.Get("/addresses/{address}/balances", s.handleGetAddressTokenBalances)
+	r.Get("/addresses/{address}/internal", s.handleGetAddressInternalTxs)
+	r.Get("/addresses/{address}/logs", s.handleGetAddressLogs)
+	r.Get("/addresses/{address}/contract", s.handleGetContract)
+
+	// Tokens
+	r.Get("/tokens", s.handleGetTokens)
+	r.Get("/tokens/{address}", s.handleGetToken)
+	r.Get("/tokens/{address}/holders", s.handleGetTokenHolders)
+	r.Get("/tokens/{address}/transfers", s.handleGetTokenTransfers)
+
+	// Token Transfers
+	r.Get("/token-transfers", s.handleGetAllTransfers)
+
+	// Accounts
+	r.Get("/accounts", s.handleGetAccounts)
+
+	// Search
+	r.Get("/search", s.handleSearch)
+	r.Get("/search/suggestions", s.handleSearchSuggestions)
+
+	// Stats
+	r.Get("/stats", s.handleGetStats)
+	r.Get("/stats/tx-history", s.handleGetTransactionHistory)
+	r.Get("/gas", s.handleGetGasPrices)
+	r.Get("/sync", s.handleGetSyncStatus)
+
+	// Charts
+	r.Route("/charts", func(r chi.Router) {
+		r.Get("/counters", s.handleGetChartCounters)
+		r.Get("/lines", s.handleGetChartLines)
+		r.Get("/lines/{id}", s.handleGetChartLine)
 	})
 }
 
 // SetTrustedProxyHops sets how many proxies in front of the public API append
 // the caller's address to X-Forwarded-For; the rate limiter keys on the entry
 // the outermost one appended. 0 = clients connect directly (key on the peer).
+// Applies to every peer, replacing the default (one hop, trusted only from
+// loopback, private and shared-address peers).
 func (s *Server) SetTrustedProxyHops(n int) { s.rateLimiter.SetTrustedHops(n) }
 
 // SetTrustedProxies sets the proxy prefixes whose X-Forwarded-For entries the
-// rate limiter trusts. A non-empty list replaces the hop count.
+// rate limiter trusts; a non-empty list takes precedence over the hop count.
 func (s *Server) SetTrustedProxies(p []netip.Prefix) { s.rateLimiter.SetTrustedProxies(p) }
 
 // SetAgentEndpoints turns the agent endpoints (/llm.md pages, /llms.txt and
@@ -150,19 +168,50 @@ func (s *Server) SetTrustedProxies(p []netip.Prefix) { s.rateLimiter.SetTrustedP
 // AgentEndpointsFromEnv for the startup checks.
 func (s *Server) SetAgentEndpoints(on bool) { s.agentEndpoints = on }
 
-// AgentEndpointsEnabled reports whether the agent endpoints are served.
-func (s *Server) AgentEndpointsEnabled() bool { return s.agentEndpoints }
+// AgentEndpointsEnabled reports whether the agent endpoints are served: never
+// in privacy mode.
+func (s *Server) AgentEndpointsEnabled() bool { return s.agentEndpoints && !s.privacyMode }
 
-// requireAgentEndpoints answers 404 while the agent endpoints are off, the
-// same answer as a path that does not exist.
+// requireAgentEndpoints answers 404 while the agent endpoints are off, or in
+// privacy mode, the same answer as a path that does not exist.
 func (s *Server) requireAgentEndpoints(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.agentEndpoints {
+		if !s.AgentEndpointsEnabled() {
 			http.NotFound(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// SetPrivacyMode marks a deployment that reads chain data through the Open
+// Privacy Suite. This service reads the indexer directly, past the suite's
+// redaction, so in privacy mode it serves only /health, /version,
+// /api/v1/version and /api/v1/chain-info; every other path, the agent
+// endpoints included, answers 404. Call before serving; see
+// PrivacyModeFromEnv.
+func (s *Server) SetPrivacyMode(on bool) { s.privacyMode = on }
+
+// requireStandalone answers 404 in privacy mode, the same answer as a path
+// that does not exist.
+func (s *Server) requireStandalone(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.privacyMode {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// PrivacyModeFromEnv reports privacy mode: PRIVACY_MODE set to anything but
+// "false", or PRIVACY_PROXY_URL set (the same rule as the frontend image's
+// entrypoint).
+func PrivacyModeFromEnv(getenv func(string) string) bool {
+	if pm := strings.TrimSpace(getenv("PRIVACY_MODE")); pm != "" && pm != "false" {
+		return true
+	}
+	return strings.TrimSpace(getenv("PRIVACY_PROXY_URL")) != ""
 }
 
 // AgentEndpointsFromEnv reads AGENT_ENDPOINTS ("true" or "false", unset =

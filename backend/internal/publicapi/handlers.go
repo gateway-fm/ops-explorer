@@ -145,6 +145,12 @@ func offsetPaginated[T any](data []T, total int64, page, pageSize int) types.Off
 // --- Health ---
 
 func (s *Server) handleHealthCheck(w http.ResponseWriter, r *http.Request) {
+	// In privacy mode nothing here reads the indexer, so it is not a
+	// dependency of this service's health.
+	if s.privacyMode {
+		writeJSON(w, map[string]any{"status": "healthy"})
+		return
+	}
 	_, err := s.provider.GetLatestBlockNumber(r.Context())
 	if err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)

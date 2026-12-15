@@ -62,7 +62,7 @@ func (s *Server) SetMCPKeyHashes(list string) error {
 
 // MCPEnabled reports whether /mcp is served: agent endpoints on and at
 // least one key configured.
-func (s *Server) MCPEnabled() bool { return s.agentEndpoints && len(s.mcpKeys) > 0 }
+func (s *Server) MCPEnabled() bool { return s.AgentEndpointsEnabled() && len(s.mcpKeys) > 0 }
 
 // mcpRequest is what a tool needs from the HTTP request that carried it.
 type mcpRequest struct {

@@ -9,7 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"explorer/pkg/log"
 )
 
 type clientEntry struct {
@@ -23,10 +26,22 @@ type clientEntry struct {
 	windowEnd time.Time
 }
 
-// DefaultTrustedHops is the number of proxies in front of the public API that
-// append the caller's address to X-Forwarded-For: one, the ingress (for
-// example an Istio/Envoy gateway, or the frontend's nginx).
-const DefaultTrustedHops = 1
+// defaultProxyPeers are the peers the default settings accept as a proxy:
+// loopback, private (RFC 1918, RFC 4193) and shared (RFC 6598) addresses,
+// where the frontend's nginx and in-cluster ingresses run. From such a peer
+// the limiter trusts one hop: the address that proxy appended to
+// X-Forwarded-For. Any other peer is keyed on its own address, so a caller
+// that reaches the service's port directly from a public address cannot
+// choose its key.
+var defaultProxyPeers = mustParseTrustedProxies("127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,::1/128,fc00::/7")
+
+func mustParseTrustedProxies(list string) []netip.Prefix {
+	p, err := ParseTrustedProxies(list)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
 
 // RateLimiter implements an IP-based sliding window rate limiter.
 type RateLimiter struct {
@@ -39,33 +54,45 @@ type RateLimiter struct {
 	// client and are never trusted. 0 means no proxy: key on the TCP peer.
 	// Ignored when trustedProxies is set.
 	trustedHops int
+	// hopPeers, when non-nil, applies the hop count only to requests whose
+	// TCP peer is in one of these prefixes; any other peer is the key. Set by
+	// default (defaultProxyPeers); an explicit hop count clears it.
+	hopPeers []netip.Prefix
 	// trustedProxies, when non-empty, replaces the hop count: X-Forwarded-For
 	// is read only when the TCP peer is in one of these prefixes, and is walked
 	// right to left past trusted entries (nginx's set_real_ip_from +
 	// real_ip_recursive). The first untrusted entry is the client.
 	trustedProxies []netip.Prefix
+	// ignoredXFF is set the first time a request's X-Forwarded-For is ignored
+	// because its peer is not a trusted proxy (logged once).
+	ignoredXFF atomic.Bool
 }
 
 // NewRateLimiter creates a rate limiter with the given request limit per
-// window duration, trusting DefaultTrustedHops proxies.
+// window duration. It trusts one proxy hop, only from loopback, private and
+// shared-address peers (defaultProxyPeers), until SetTrustedHops or
+// SetTrustedProxies says otherwise.
 func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
 	rl := &RateLimiter{
 		limit:       limit,
 		window:      window,
-		trustedHops: DefaultTrustedHops,
+		trustedHops: 1,
+		hopPeers:    defaultProxyPeers,
 	}
 	go rl.cleanup()
 	return rl
 }
 
 // SetTrustedHops sets how many proxies in front of the service append to
-// X-Forwarded-For (0 = clients connect directly). Negative values become 0.
-// Call before serving.
+// X-Forwarded-For (0 = clients connect directly), whatever the peer's address:
+// it replaces the default, which trusts one hop from loopback, private and
+// shared-address peers only. Negative values become 0. Call before serving.
 func (rl *RateLimiter) SetTrustedHops(n int) {
 	if n < 0 {
 		n = 0
 	}
 	rl.trustedHops = n
+	rl.hopPeers = nil
 }
 
 // ParseTrustedProxies parses a comma-separated list of CIDR prefixes or bare
@@ -97,8 +124,8 @@ func ParseTrustedProxies(list string) ([]netip.Prefix, error) {
 }
 
 // SetTrustedProxies sets the proxies whose X-Forwarded-For entries are
-// trusted. A non-empty list replaces the hop count; nil restores it. Call
-// before serving.
+// trusted. A non-empty list takes precedence over the hop count, the default
+// one included; nil restores the hop count. Call before serving.
 func (rl *RateLimiter) SetTrustedProxies(p []netip.Prefix) {
 	rl.trustedProxies = p
 }
@@ -163,11 +190,18 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 //
 // The hop count cannot tell a proxy from a client: a caller that reaches the
 // service directly while trustedHops > 0 can send its own header and choose
-// its key. Where the API is reachable both directly and through a proxy,
-// configure trusted proxies instead.
+// its key. By default (hopPeers set) the hop is therefore trusted only from
+// loopback, private and shared-address peers; a public peer is the key.
 func (rl *RateLimiter) clientIP(r *http.Request) string {
 	if len(rl.trustedProxies) > 0 {
 		return rl.clientIPFromTrustedProxies(r)
+	}
+	if rl.trustedHops > 0 && rl.hopPeers != nil {
+		peer := peerHost(r)
+		if a, err := netip.ParseAddr(peer); err != nil || !inPrefixes(a, rl.hopPeers) {
+			rl.noteIgnoredXFF(r, peer)
+			return peer
+		}
 	}
 	if rl.trustedHops > 0 {
 		hops := forwardedFor(r)
@@ -191,6 +225,7 @@ func (rl *RateLimiter) clientIPFromTrustedProxies(r *http.Request) string {
 	peer := peerHost(r)
 	addr, err := netip.ParseAddr(peer)
 	if err != nil || !rl.isTrustedProxy(addr) {
+		rl.noteIgnoredXFF(r, peer)
 		return peer
 	}
 	client := addr
@@ -209,13 +244,29 @@ func (rl *RateLimiter) clientIPFromTrustedProxies(r *http.Request) string {
 }
 
 func (rl *RateLimiter) isTrustedProxy(a netip.Addr) bool {
+	return inPrefixes(a, rl.trustedProxies)
+}
+
+func inPrefixes(a netip.Addr, prefixes []netip.Prefix) bool {
 	a = a.Unmap()
-	for _, p := range rl.trustedProxies {
+	for _, p := range prefixes {
 		if p.Contains(a) {
 			return true
 		}
 	}
 	return false
+}
+
+// noteIgnoredXFF logs, once per process, that a request carried
+// X-Forwarded-For from a peer that is not a trusted proxy: either a client
+// sending its own header, or a proxy that is not configured, in which case
+// every client behind it shares its bucket. Only the peer address is logged,
+// never the header.
+func (rl *RateLimiter) noteIgnoredXFF(r *http.Request, peer string) {
+	if r.Header.Get("X-Forwarded-For") == "" || !rl.ignoredXFF.CompareAndSwap(false, true) {
+		return
+	}
+	log.Warn("rate limit: ignoring X-Forwarded-For from a peer that is not a trusted proxy; if it is your proxy, list it in RATE_LIMIT_TRUSTED_PROXIES", "peer", peer)
 }
 
 // forwardedFor returns every X-Forwarded-For entry, across header lines, in
