@@ -19,6 +19,8 @@ import { TransactionFlow } from '../components/TransactionFlow';
 import { PageHeader } from '../components/PageHeader';
 import { CopyButton } from '../components/CopyButton';
 import { StateMessage } from '../components/StateMessage';
+import { features } from '../lib/features';
+import { usePrivacyStatus } from '../hooks/usePrivacyEnabled';
 import { decodeEvent, getMethodId, fetchEventSignature, decodeEventWithSignature, KNOWN_EVENTS } from '../lib/eventDecoder';
 import type { DecodedEvent } from '../lib/eventDecoder';
 
@@ -141,8 +143,12 @@ function TransactionDetailView({ hash }: { hash?: string }) {
   const fromReason = tx.addressMetadata?.[tx.from?.toLowerCase()];
   const toReason = tx.to ? tx.addressMetadata?.[tx.to.toLowerCase()] : undefined;
 
-  const hasLogs = logs && logs.length > 0;
-  const hasTrace = internalTxs && internalTxs.length > 0;
+  // A list whose history was pruned still shows (with the pruned notice) even
+  // when no rows came back: an empty first page below the retention floor must
+  // not read as a transaction with no transfers, logs or internal calls.
+  const hasTransfers = (!!transfers && transfers.length > 0) || transferPages.historyPruned;
+  const hasLogs = (!!logs && logs.length > 0) || logPages.historyPruned;
+  const hasTrace = (!!internalTxs && internalTxs.length > 0) || internalPages.historyPruned;
 
   return (
     <div className="space-y-6">
@@ -271,14 +277,14 @@ function TransactionDetailView({ hash }: { hash?: string }) {
             />
 
             {/* ERC-20 Tokens Transferred - Etherscan style, inline with other fields */}
-            {transfers && transfers.length > 0 && (
+            {hasTransfers && (
               <div className="info-row">
                 <div className="info-label flex items-start gap-1">
                   <span>ERC-20 Tokens Transferred</span>
-                  <span className="text-xs text-neutral-400">({listCount(transfers.length, transferPages.hasMore)})</span>
+                  <span className="text-xs text-neutral-400">({listCount(transfers?.length ?? 0, transferPages.hasMore)})</span>
                 </div>
                 <div className="flex flex-col gap-2">
-                  {transfers.map((transfer) => {
+                  {(transfers ?? []).map((transfer) => {
                     const tokenInfo = tokenMap[transfer.tokenAddress.toLowerCase()];
                     return (
                       <TokenTransferRow
@@ -396,9 +402,9 @@ function TransactionDetailView({ hash }: { hash?: string }) {
       )}
 
       {/* Logs Tab */}
-      {activeTab === 'logs' && logs && (
+      {activeTab === 'logs' && hasLogs && (
         <div className="space-y-4">
-          {logs.map((log) => (
+          {(logs ?? []).map((log) => (
             <LogCard key={`${log.txHash}-${log.logIndex}`} log={log} />
           ))}
           <ShowMore hasMore={logPages.hasMore} loading={logPages.loadingMore} failed={logPages.loadMoreFailed} pruned={logPages.historyPruned} onMore={logPages.loadMore} testId="logs-show-more" />
@@ -406,12 +412,12 @@ function TransactionDetailView({ hash }: { hash?: string }) {
       )}
 
       {/* Internal Transactions / Call Trace Tab */}
-      {activeTab === 'trace' && internalTxs && (
+      {activeTab === 'trace' && hasTrace && (
         <CallTraceTree
           tx={tx}
-          internalTxs={internalTxs}
+          internalTxs={internalTxs ?? []}
           more={<ShowMore hasMore={internalPages.hasMore} loading={internalPages.loadingMore} failed={internalPages.loadMoreFailed} pruned={internalPages.historyPruned} onMore={internalPages.loadMore} testId="trace-show-more" />}
-          countLabel={listCount(internalTxs.length, internalPages.hasMore)}
+          countLabel={listCount(internalTxs?.length ?? 0, internalPages.hasMore)}
         />
       )}
     </div>
@@ -584,8 +590,13 @@ function LogCard({ log }: { log: Log }) {
   const localDecoded = decodeEvent(log.topic0, log.topic1, log.topic2, log.topic3, log.data || '');
   const methodId = log.topic0 ? getMethodId(log.topic0) : '';
 
-  // Check if we need to fetch from 4byte.directory
-  const needsFetch = !localDecoded && !!log.topic0 && !KNOWN_EVENTS[log.topic0.toLowerCase()];
+  // Check if we need to fetch from 4byte.directory. Never in privacy mode: the
+  // topics are viewer-scoped data and must not leave for an outside service.
+  // Both signals must say standalone (the image's VITE_PRIVACY_MODE and the
+  // backend's flag), and nothing is sent before the backend has answered.
+  const backendPrivacy = usePrivacyStatus();
+  const needsFetch = features().externalSignatureLookup && backendPrivacy === false
+    && !localDecoded && !!log.topic0 && !KNOWN_EVENTS[log.topic0.toLowerCase()];
 
   // Fetch from 4byte.directory for unknown events
   const { data: fetchedSignature, isLoading: isFetchingSignature } = useQuery({

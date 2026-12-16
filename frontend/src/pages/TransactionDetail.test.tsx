@@ -46,6 +46,17 @@ vi.mock('../hooks/useImpersonation', async (importOriginal) => {
   };
 });
 
+// The image's VITE_PRIVACY_MODE, switchable per test; every other key is read as usual.
+const runtime = vi.hoisted(() => ({ privacyMode: false }));
+vi.mock('../lib/runtimeConfig', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/runtimeConfig')>();
+  return {
+    ...actual,
+    getConfig: (key: string, fallback?: string) =>
+      key === 'VITE_PRIVACY_MODE' ? (runtime.privacyMode ? 'true' : '') : actual.getConfig(key, fallback),
+  };
+});
+
 function switchViewer(next: { did?: string | null; viewAs?: string | null; authLoading?: boolean }) {
   act(() => {
     if (next.did !== undefined) viewer.did = next.did;
@@ -62,6 +73,7 @@ describe('TransactionDetail', () => {
     viewer.did = null;
     viewer.viewAs = null;
     viewer.authLoading = false;
+    runtime.privacyMode = false;
   });
 
   function mount(h = hash) {
@@ -361,6 +373,84 @@ describe('TransactionDetail', () => {
     await waitFor(() => expect(screen.getByTestId('logs-show-more-pruned')).toBeInTheDocument());
     expect(screen.queryByTestId('logs-show-more')).not.toBeInTheDocument();
     expect(screen.getAllByTestId('log-card')).toHaveLength(50);
+  });
+
+  it('says history was pruned when the first page of a list is empty and pruned', async () => {
+    const pruned = () => HttpResponse.json({ data: [], hasMore: false, historyPruned: true });
+    server.use(
+      http.get(`${API}/transactions/${hash}/transfers`, pruned),
+      http.get(`${API}/transactions/${hash}/logs`, pruned),
+      http.get(`${API}/transactions/${hash}/internal`, pruned),
+      ...txEndpoints(),
+      noContract(),
+    );
+    mount();
+    // Transfers: the row shows with the notice and no transfers.
+    expect(await screen.findByTestId('transfers-show-more-pruned')).toBeInTheDocument();
+    // Logs and Internal Txns: the tabs show, each with the notice and no rows.
+    await userEvent.click(await screen.findByTestId('tab-logs'));
+    expect(await screen.findByTestId('logs-show-more-pruned')).toBeInTheDocument();
+    expect(screen.queryAllByTestId('log-card')).toHaveLength(0);
+    await userEvent.click(screen.getByTestId('tab-trace'));
+    expect(await screen.findByTestId('trace-show-more-pruned')).toBeInTheDocument();
+  });
+
+  it('keeps the Logs and Internal Txns tabs hidden for an empty list that was not pruned', async () => {
+    server.use(...txEndpoints(), noContract());
+    mount();
+    await screen.findByTestId('tab-flow');
+    await waitFor(() => expect(screen.getByTestId('tab-overview')).toBeInTheDocument());
+    expect(screen.queryByTestId('tab-logs')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('tab-trace')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('transfers-show-more-pruned')).not.toBeInTheDocument();
+  });
+
+  describe('event-signature lookups on 4byte.directory', () => {
+    // A topic0 the bundled table doesn't know, unique per test (the lookup caches by topic).
+    let seq = 0;
+    const unknownLog = () => {
+      seq += 1;
+      return { ...manyLogs(1)[0], topic0: '0x' + seq.toString(16).padStart(64, 'e') };
+    };
+    function fourByte(seen: string[]) {
+      return http.get('https://www.4byte.directory/api/v1/event-signatures/', ({ request }) => {
+        seen.push(new URL(request.url).searchParams.get('hex_signature') ?? '');
+        return HttpResponse.json({ results: [] });
+      });
+    }
+
+    it('looks up an unknown event in standalone mode', async () => {
+      const seen: string[] = [];
+      const log = unknownLog();
+      server.use(fourByte(seen), ...txEndpoints({ logs: [log] }), noContract());
+      mount();
+      await userEvent.click(await screen.findByTestId('tab-logs'));
+      await waitFor(() => expect(seen).toEqual([log.topic0]));
+    });
+
+    it('sends nothing when the image is in privacy mode', async () => {
+      runtime.privacyMode = true;
+      const seen: string[] = [];
+      server.use(fourByte(seen), ...txEndpoints({ logs: [unknownLog()] }), noContract());
+      mount();
+      await userEvent.click(await screen.findByTestId('tab-logs'));
+      await screen.findByTestId('log-card');
+      await new Promise((r) => setTimeout(r, 50));
+      expect(seen).toEqual([]);
+    });
+
+    it('sends nothing when the backend reports privacy mode', async () => {
+      const seen: string[] = [];
+      server.use(
+        http.get(`${API}/auth/status`, () => HttpResponse.json({ authenticated: false, enabled: true })),
+        fourByte(seen), ...txEndpoints({ logs: [unknownLog()] }), noContract(),
+      );
+      mount();
+      await userEvent.click(await screen.findByTestId('tab-logs'));
+      await screen.findByTestId('log-card');
+      await new Promise((r) => setTimeout(r, 50));
+      expect(seen).toEqual([]);
+    });
   });
 
   it('starts the next transaction on one page again', async () => {
