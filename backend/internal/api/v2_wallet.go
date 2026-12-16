@@ -13,11 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/go-chi/chi/v5"
 )
 
-const walletRequestLimit = 8 << 10
 const walletResponseLimit = 1 << 20
 
 func v2WalletDeadline(next http.Handler) http.Handler {
@@ -39,53 +36,6 @@ func walletAddress(value string) bool {
 	return strings.HasPrefix(value, "0x") && walletHex(strings.TrimPrefix(value, "0x"), 20) && strings.ToLower(value) == value
 }
 
-// The two write DTOs contain only strings. Reading tokens explicitly rejects
-// duplicate/unknown fields without a new general JSON parser or V1 DTOs.
-func walletBody(r *http.Request, verify bool) ([]byte, error) {
-	if r.Body == nil || r.ContentLength > walletRequestLimit || len(r.Header.Values("Content-Encoding")) != 0 || len(r.Header.Values("Content-Type")) != 1 {
-		return nil, authv2.ErrInvalid
-	}
-	media, _, e := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if e != nil || media != "application/json" {
-		return nil, authv2.ErrInvalid
-	}
-	raw, e := io.ReadAll(io.LimitReader(r.Body, walletRequestLimit+1))
-	if e != nil || len(raw) > walletRequestLimit || !utf8.Valid(raw) {
-		return nil, authv2.ErrInvalid
-	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	token, e := d.Token()
-	if e != nil || token != json.Delim('{') {
-		return nil, authv2.ErrInvalid
-	}
-	fields := map[string]string{}
-	for d.More() {
-		key, e := d.Token()
-		name, ok := key.(string)
-		if e != nil || !ok || name != "address" && (!verify || name != "nonce" && name != "signature") {
-			return nil, authv2.ErrInvalid
-		}
-		if _, duplicate := fields[name]; duplicate {
-			return nil, authv2.ErrInvalid
-		}
-		var value string
-		if d.Decode(&value) != nil {
-			return nil, authv2.ErrInvalid
-		}
-		fields[name] = value
-	}
-	if token, e = d.Token(); e != nil || token != json.Delim('}') {
-		return nil, authv2.ErrInvalid
-	}
-	if _, e = d.Token(); e != io.EOF || !walletAddress(fields["address"]) {
-		return nil, authv2.ErrInvalid
-	}
-	if !verify && len(fields) != 1 || verify && (len(fields) != 3 || !walletHex(fields["nonce"], 32) || fields["nonce"] != strings.ToLower(fields["nonce"]) || !strings.HasPrefix(fields["signature"], "0x") || !walletHex(strings.TrimPrefix(fields["signature"], "0x"), 65)) {
-		return nil, authv2.ErrInvalid
-	}
-	return raw, nil
-}
-
 func (s *Server) handleV2Wallet(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -94,41 +44,21 @@ func (s *Server) handleV2Wallet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid wallet request")
 		return
 	}
-	path := ""
-	var body []byte
-	var e error
-	switch {
-	case r.Method == "GET" && r.URL.Path == "/api/eth/addresses":
-		path = "/api/v2/eth/addresses"
-	case r.Method == "DELETE" && walletAddress(chi.URLParam(r, "address")) && r.URL.Path == "/api/eth/addresses/"+chi.URLParam(r, "address"):
-		path = "/api/v2/eth/addresses/" + chi.URLParam(r, "address")
-	case r.Method == "POST" && (r.URL.Path == "/api/eth/link/challenge" || r.URL.Path == "/api/eth/link/verify"):
-		body, e = walletBody(r, strings.HasSuffix(r.URL.Path, "/verify"))
-		path = "/api/v2" + strings.TrimPrefix(r.URL.Path, "/api")
-	default:
-		e = authv2.ErrInvalid
-	}
-	if r.Method != "POST" {
-		var raw []byte
-		raw, e = io.ReadAll(io.LimitReader(r.Body, 1))
-		if len(raw) != 0 || r.ContentLength > 0 {
-			e = authv2.ErrInvalid
-		}
-	}
-	if e != nil || path == "" {
+	if r.Method != "GET" || r.URL.Path != "/api/eth/addresses" || r.ContentLength > 0 {
 		writeError(w, 400, "invalid wallet request")
 		return
 	}
-	upstream, e := http.NewRequestWithContext(ctx, r.Method, s.v2Reads.origin+path, bytes.NewReader(body))
+	if raw, e := io.ReadAll(io.LimitReader(r.Body, 1)); e != nil || len(raw) != 0 {
+		writeError(w, 400, "invalid wallet request")
+		return
+	}
+	upstream, e := http.NewRequestWithContext(ctx, "GET", s.v2Reads.origin+"/api/v2/eth/addresses", nil)
 	if e != nil {
 		writeError(w, 503, "wallet service unavailable")
 		return
 	}
 	upstream.Header.Set("Authorization", "Bearer "+authv2.Token(ctx))
 	upstream.Header.Set("Accept", "application/json")
-	if r.Method == "POST" {
-		upstream.Header.Set("Content-Type", "application/json")
-	}
 	// No network/SQL work is inserted between this exact-capture read COMMIT
 	// and forwarding. Already forwarded original-Actor effects may still commit.
 	if e = s.v2.CheckCurrent(ctx); e != nil {

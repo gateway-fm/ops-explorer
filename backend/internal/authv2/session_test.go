@@ -30,7 +30,7 @@ func testSource(t *testing.T, app, ops string) (*Source, *mldsa65.PrivateKey, []
 	if e != nil {
 		t.Fatal(e)
 	}
-	v := SourceSpec{APIVersion: "ops.explorer-sso/v3", Kind: "ExplorerSSO", AppOrigin: app, OPSOrigin: ops, CallbackURI: app + "/api/auth/callback", ClientID: "explorer", ClientSecret: SecretRef{"TEST_CLIENT"}, Issuer: "ops", Audience: "core", Keys: []PublicKey{{Kid: "access", Alg: accessAlgorithm, Kty: accessKeyType, Pub: base64.RawURLEncoding.EncodeToString(pub.Bytes())}}, Profiles: []Profile{{"azure", "sha256:" + strings.Repeat("a", 64)}}, StateKey: KeyRef{"state", "TEST_STATE"}, TokenKey: KeyRef{"token", "TEST_TOKEN"}, RecoveryEpoch: uuidlib.NewString(), Limits: DefaultLimits(), Network: Network{"100", "0x" + strings.Repeat("1", 64)}, Retention: Retention{false, 100, 1000}}
+	v := SourceSpec{APIVersion: "ops.explorer-sso/v3", Kind: "ExplorerSSO", AppOrigin: app, OPSOrigin: ops, CallbackURI: app + "/api/auth/callback", ClientID: "explorer", ClientSecret: SecretRef{"TEST_CLIENT"}, Issuer: "ops", Audience: "core" + ExplorerAudienceSuffix, Keys: []PublicKey{{Kid: "access", Alg: accessAlgorithm, Kty: accessKeyType, Pub: base64.RawURLEncoding.EncodeToString(pub.Bytes())}}, Profiles: []Profile{{"azure", "sha256:" + strings.Repeat("a", 64)}}, StateKey: KeyRef{"state", "TEST_STATE"}, TokenKey: KeyRef{"token", "TEST_TOKEN"}, RecoveryEpoch: uuidlib.NewString(), Limits: DefaultLimits(), Network: Network{"100", "0x" + strings.Repeat("1", 64)}, Retention: Retention{false, 100, 1000}}
 	raw, _ := json.Marshal(v)
 	s, e := ParseSource(raw, sha256.Sum256(raw))
 	if e != nil {
@@ -178,6 +178,36 @@ func TestRejectsLegacyAlgorithmAndUntrustedSigningKey(t *testing.T) {
 				t.Fatal("invalid original token accepted")
 			}
 		})
+	}
+}
+
+// OPS issues the Explorer a read-only token for "<core audience>#explorer-read".
+// The source must name that audience, and a token for the Core audience is
+// refused even when every other claim and the signature are valid.
+func TestOnlyTheExplorerReadAudienceIsAccepted(t *testing.T) {
+	s, key, _ := testSource(t, "https://app.test", "https://ops.test")
+	now := int64(1700000000)
+	explorer := testClaims(s, now)
+	if explorer.Audience != "core#explorer-read" {
+		t.Fatal("fixture audience", explorer.Audience)
+	}
+	if _, err := s.verify(sign(t, key, explorer), now); err != nil {
+		t.Fatal("Explorer read token refused", err)
+	}
+	for _, audience := range []string{"core", "core#explorer", "core#explorer-read#explorer-read", "other#explorer-read"} {
+		c := testClaims(s, now)
+		c.Audience = audience
+		if _, err := s.verify(sign(t, key, c), now); err == nil {
+			t.Fatalf("token for audience %q accepted", audience)
+		}
+	}
+	for _, audience := range []string{"core", "#explorer-read", "core#explorer-read ", "core#EXPLORER-READ"} {
+		spec := s.spec
+		spec.Audience = audience
+		raw, _ := json.Marshal(spec)
+		if _, err := ParseSource(raw, sha256.Sum256(raw)); err == nil {
+			t.Fatalf("source audience %q accepted", audience)
+		}
 	}
 }
 
