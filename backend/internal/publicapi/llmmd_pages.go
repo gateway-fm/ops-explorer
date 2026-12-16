@@ -146,10 +146,29 @@ func tokenAmount(raw string, t *types.Token) string {
 // whole page waiting for the router's 30 s timeout.
 const mdStatsTimeout = 6 * time.Second
 
+// optionalChainStats waits at most statsTimeout for the stats, whatever the
+// provider does with the context: with the provider cache on, a read that
+// joins another caller's in-flight fetch waits for that fetch (and its
+// context, up to the router's 30 s), not for this one. The read goes on in
+// the background and fills the cache for the next caller.
 func (s *Server) optionalChainStats(ctx context.Context) (*types.ChainStats, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.statsTimeout())
 	defer cancel()
-	return s.provider.GetChainStats(ctx)
+	type result struct {
+		st  *types.ChainStats
+		err error
+	}
+	done := make(chan result, 1) // buffered: the read never blocks after we stop waiting
+	go func() {
+		st, err := s.provider.GetChainStats(ctx)
+		done <- result{st, err}
+	}()
+	select {
+	case r := <-done:
+		return r.st, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (s *Server) statsTimeout() time.Duration {

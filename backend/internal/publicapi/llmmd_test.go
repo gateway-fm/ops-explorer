@@ -48,6 +48,7 @@ type mdProvider struct {
 	fail        error             // when set, every read fails with it
 	statsErr    error             // GetChainStats fails
 	statsHang   bool              // GetChainStats waits until its context ends
+	statsBlock  chan struct{}     // when set, GetChainStats ignores its context and waits for this to close
 	logsErr     error             // returned with the rows by GetAllLogsByTransaction
 	stats       *types.ChainStats // GetChainStats answer; nil means the default totals
 	contractErr error             // GetContract fails
@@ -88,6 +89,9 @@ func (p *mdProvider) token() *types.Token {
 }
 
 func (p *mdProvider) GetChainStats(ctx context.Context) (*types.ChainStats, error) {
+	if p.statsBlock != nil {
+		<-p.statsBlock
+	}
 	if p.statsHang {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -686,6 +690,44 @@ func TestLLMMD_SlowStatsDoNotHoldThePage(t *testing.T) {
 		if d := time.Since(start); d > 5*time.Second {
 			t.Errorf("%s took %v", path, d)
 		}
+	}
+}
+
+// The stats bound holds even when the provider does not watch the caller's
+// context, as when a read joins another caller's in-flight cached fetch: the
+// page gets its answer at the bound, and so does a caller that gives up first.
+func TestLLMMD_StatsBoundHoldsWhenTheProviderIgnoresTheContext(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	s := mdServer(&mdProvider{statsBlock: block}, 100000)
+	s.mdStatsTimeout = 50 * time.Millisecond
+
+	start := time.Now()
+	if _, err := s.optionalChainStats(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err %v, want DeadlineExceeded", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("waited %v past a 50ms bound", d)
+	}
+
+	s.mdStatsTimeout = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	start = time.Now()
+	if _, err := s.optionalChainStats(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("caller gave up: err %v, want Canceled", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("caller gave up but waited %v", d)
+	}
+
+	s.mdStatsTimeout = 50 * time.Millisecond
+	start = time.Now()
+	if w := mdGet(s, "/stats/llm.md"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), mdStatsUnavailable) {
+		t.Errorf("status %d, want 200 with unavailable totals: %s", w.Code, w.Body)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("/stats/llm.md took %v", d)
 	}
 }
 
