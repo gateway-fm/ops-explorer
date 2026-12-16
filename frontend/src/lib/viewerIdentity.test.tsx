@@ -5,7 +5,8 @@ import { deferred } from '../test/deferred';
 import { api } from './api';
 import { AuthProvider, useAuth } from './auth';
 import { ImpersonationProvider, getImpersonationTokenHeader, useImpersonation } from '../hooks/useImpersonation';
-import { clearContractNameCache, useContractName } from '../hooks/useContractName';
+import { useContractName } from '../hooks/useContractName';
+import { useSearchSuggestions } from '../hooks/useSearchSuggestions';
 import { ViewerIdentitySync } from './viewerIdentity';
 
 // Contract: page data cached for one viewer is never shown to, or kept for,
@@ -31,6 +32,9 @@ interface FakeBackend {
   statsTokens: Array<string | null>;
   /** View-as token header seen on each transactions-list request. */
   txListTokens: Array<string | null>;
+  contractReply: (token: string | null) => Reply;
+  searchReply: (query: string) => Reply;
+  startReply: () => Reply;
   /** Answer for DELETE /api/impersonation/:token (stopping View-as). */
   stopReply: () => Reply;
   /** Session-changing calls in the order they reached the backend. */
@@ -41,6 +45,19 @@ let backend: FakeBackend;
 
 function txs(...hashes: string[]): Response {
   return Response.json({ data: hashes.map((hash) => ({ hash })), hasMore: false });
+}
+
+function viewAsStartReply(): Response {
+  return Response.json({
+    token: VIEW_AS_TOKEN,
+    target_did: 'did:test:bob',
+    org_id: 'org-1',
+    expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+  });
+}
+
+function contract(name: string): Response {
+  return Response.json({ isVerified: true, contractName: name });
 }
 
 function installFetch() {
@@ -58,12 +75,7 @@ function installFetch() {
       return Response.json({});
     }
     if (url.pathname === '/api/impersonation/start') {
-      return Response.json({
-        token: VIEW_AS_TOKEN,
-        target_did: 'did:test:bob',
-        org_id: 'org-1',
-        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
-      });
+      return backend.startReply();
     }
     if (url.pathname === `/api/impersonation/${VIEW_AS_TOKEN}`) {
       if (method === 'DELETE') {
@@ -91,11 +103,10 @@ function installFetch() {
       return Response.json({ data: [], total: token ? 30 : 70, page: 1, pageSize: 25, totalPages: 1 });
     }
     if (url.pathname === `/api/addresses/${CONTRACT}/contract`) {
-      // Only Alice, signed in as herself, can see this contract.
-      if (backend.sessionDID === ALICE && !token) {
-        return Response.json({ isVerified: true, contractName: 'AliceVault' });
-      }
-      return new Response(null, { status: 404 });
+      return backend.contractReply(token);
+    }
+    if (url.pathname === '/api/search/suggestions') {
+      return backend.searchReply(url.searchParams.get('q') ?? '');
     }
     return new Response(null, { status: 404 });
   });
@@ -145,10 +156,15 @@ function ViewerKeyedTxsProbe() {
   return <div data-testid="tx-list">{data?.total ?? ''}</div>;
 }
 
-// AddressLink's contract-name lookup, which keeps names in a module-level cache.
+// AddressLink's fallback lookup for addresses without enriched row data.
 function ContractNameProbe() {
   const name = useContractName(CONTRACT);
   return <div data-testid="contract-name">{name ?? ''}</div>;
+}
+
+function SearchProbe({ search }: { search: string }) {
+  const { suggestions } = useSearchSuggestions(search);
+  return <div data-testid="suggestions">{suggestions.map((s) => s.label).join(',')}</div>;
 }
 
 function Controls() {
@@ -159,14 +175,14 @@ function Controls() {
       <span data-testid="viewer">{isLoading ? 'loading' : auth.did ?? 'anonymous'}</span>
       <span data-testid="view-as">{isActive ? 'on' : 'off'}</span>
       <button onClick={() => void logout()}>logout</button>
-      <button onClick={() => void start('did:test:bob', 'org-1')}>start</button>
+      <button onClick={() => void start('did:test:bob', 'org-1').catch(() => {})}>start</button>
       <button onClick={() => void stop()}>stop</button>
     </div>
   );
 }
 
-function renderApp(client: QueryClient) {
-  return render(
+function TestApp({ client, search = '' }: { client: QueryClient; search?: string }) {
+  return (
     <QueryClientProvider client={client}>
       <AuthProvider>
         <ImpersonationProvider>
@@ -176,11 +192,16 @@ function renderApp(client: QueryClient) {
             <ViewerKeyedStatsProbe />
             <ViewerKeyedTxsProbe />
             <ContractNameProbe />
+            <SearchProbe search={search} />
           </ViewerIdentitySync>
         </ImpersonationProvider>
       </AuthProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+}
+
+function renderApp(client: QueryClient) {
+  return render(<TestApp client={client} />);
 }
 
 function newClient() {
@@ -202,10 +223,14 @@ beforeEach(() => {
     addressTokens: [],
     statsTokens: [],
     txListTokens: [],
+    contractReply: (token) => backend.sessionDID === ALICE && !token
+      ? contract('AliceVault')
+      : new Response(null, { status: 404 }),
+    searchReply: () => Response.json({ suggestions: [] }),
+    startReply: viewAsStartReply,
     stopReply: () => new Response(null, { status: 204 }),
     sessionCalls: [],
   };
-  clearContractNameCache();
   installFetch();
 });
 
@@ -338,6 +363,67 @@ describe('ViewerIdentitySync', () => {
     await waitFor(() => expect(screen.getByTestId('contract-name')).toBeEmptyDOMElement());
     await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
     expect(screen.getByTestId('contract-name')).toBeEmptyDOMElement();
+  });
+
+  it.each(['logout', 'opening a View-as link'])('ignores a late contract name after %s', async (transition) => {
+    const oldReply = deferred<Response>();
+    backend.contractReply = vi.fn((token) => (
+      backend.sessionDID === ALICE && !token ? oldReply.promise : contract('CurrentVault')
+    ));
+    if (transition === 'opening a View-as link') {
+      window.history.replaceState({}, '', `/?as=${VIEW_AS_TOKEN}`);
+    }
+    const client = newClient();
+    const { rerender } = renderApp(client);
+    await waitFor(() => expect(backend.contractReply).toHaveBeenCalledWith(null));
+    if (transition === 'logout') {
+      await waitFor(() => expect(screen.getByTestId('viewer')).toHaveTextContent(ALICE));
+      await act(async () => screen.getByText('logout').click());
+    }
+    await waitFor(() => expect(screen.getByTestId('contract-name')).toHaveTextContent('CurrentVault'));
+    // Let the old response arrive even if the request was cancelled.
+    await act(async () => oldReply.resolve(contract('AliceVault')));
+    rerender(<TestApp client={client} />);
+    expect(screen.getByTestId('contract-name')).toHaveTextContent('CurrentVault');
+    expect(cachedData(client)).not.toContain('AliceVault');
+  });
+
+  it.each(['displayed', 'in flight'])('discards %s search results when logging out', async (status) => {
+    const lateReply = deferred<Response>();
+    const results = (label: string) => Response.json({
+      suggestions: [{ type: 'token', value: CONTRACT, label }],
+    });
+    backend.searchReply = vi.fn(() => {
+      if (!backend.sessionDID) return results('Public match');
+      return status === 'displayed' ? results('Private match') : lateReply.promise;
+    });
+    render(<TestApp client={newClient()} search="vault" />);
+    await waitFor(() => expect(backend.searchReply).toHaveBeenCalledWith('vault'));
+    if (status === 'displayed') {
+      await waitFor(() => expect(screen.getByTestId('suggestions')).toHaveTextContent('Private match'));
+    }
+
+    await act(async () => screen.getByText('logout').click());
+    expect(screen.getByTestId('suggestions')).not.toHaveTextContent('Private match');
+    await act(async () => lateReply.resolve(results('Late private match')));
+    expect(screen.getByTestId('suggestions')).not.toHaveTextContent('Late private match');
+    await waitFor(() => expect(screen.getByTestId('suggestions')).toHaveTextContent('Public match'));
+  });
+
+  it('does not install a View-as session whose start finishes after logout', async () => {
+    const lateReply = deferred<Response>();
+    backend.startReply = vi.fn(() => lateReply.promise);
+    renderApp(newClient());
+    await waitFor(() => expect(screen.getByTestId('viewer')).toHaveTextContent(ALICE));
+    await act(async () => screen.getByText('start').click());
+    expect(backend.startReply).toHaveBeenCalledOnce();
+    await act(async () => screen.getByText('logout').click());
+    await waitFor(() => expect(screen.getByTestId('viewer')).toHaveTextContent('anonymous'));
+
+    await act(async () => lateReply.resolve(viewAsStartReply()));
+    expect(screen.getByTestId('view-as')).toHaveTextContent('off');
+    expect(new URLSearchParams(window.location.search).has('as')).toBe(false);
+    expect(getImpersonationTokenHeader()).toBeNull();
   });
 
   it('refetches under the View-as token when the page is opened with ?as=', async () => {

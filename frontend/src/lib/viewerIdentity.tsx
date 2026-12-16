@@ -1,8 +1,15 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from './auth';
 import { ImpersonationTokenMirror, useImpersonation } from '../hooks/useImpersonation';
-import { clearContractNameCache } from '../hooks/useContractName';
+
+const ViewerKeyContext = createContext('');
+
+// For viewer-dependent state outside React Query, such as search suggestions.
+// eslint-disable-next-line react-refresh/only-export-components
+export function useViewerKey() {
+  return useContext(ViewerKeyContext);
+}
 
 /**
  * Drops every cached query when the effective viewer changes, then refetches
@@ -22,11 +29,12 @@ import { clearContractNameCache } from '../hooks/useContractName';
  * A View-as token installed from the opening URL (?as=) does reset: requests
  * made while it was being restored went out without it.
  */
-export function ViewerCacheReset() {
+function ViewerCacheReset({ viewer, token, isLoading }: {
+  viewer: string;
+  token: string | null;
+  isLoading: boolean;
+}) {
   const queryClient = useQueryClient();
-  const { auth, isLoading } = useAuth();
-  const { token } = useImpersonation();
-  const viewer = auth.authenticated ? `did:${auth.did ?? ''}` : 'anonymous';
   // The token requests have been sent with so far.
   const lastToken = useRef(token);
   // undefined until the first auth status arrives.
@@ -40,7 +48,6 @@ export function ViewerCacheReset() {
       lastViewer.current = viewer;
     }
     if (!changed) return;
-    clearContractNameCache();
     void queryClient.resetQueries();
   }, [queryClient, isLoading, viewer, token]);
 
@@ -78,12 +85,15 @@ export function EndViewAsOnLogout() {
  *      active ones refetch with the new header.
  */
 export function ViewerIdentitySync({ children }: { children: ReactNode }) {
+  const { auth, isLoading } = useAuth();
+  const { token } = useImpersonation();
+  const viewer = auth.authenticated ? `did:${auth.did ?? ''}` : 'anonymous';
   return (
-    <>
+    <ViewerKeyContext.Provider value={JSON.stringify([viewer, token])}>
       <ImpersonationTokenMirror />
       <EndViewAsOnLogout />
       {children}
-      <ViewerCacheReset />
-    </>
+      <ViewerCacheReset viewer={viewer} token={token} isLoading={isLoading} />
+    </ViewerKeyContext.Provider>
   );
 }
