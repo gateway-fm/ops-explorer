@@ -1,8 +1,10 @@
 package ratelimit
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -140,6 +142,36 @@ func TestKeyConfigString(t *testing.T) {
 		}
 		if got := k.String(); got != c.want {
 			t.Errorf("(%q, %q): %q, want %q", c.proxies, c.hops, got, c.want)
+		}
+	}
+}
+
+// The startup line names the rule in effect; only the default warns, and it
+// tells the operator to list a CDN or load balancer in RATE_LIMIT_TRUSTED_PROXIES.
+func TestKeyConfigStartupNote(t *testing.T) {
+	for _, c := range []struct {
+		proxies, hops string
+		wantMsg       string
+		wantWarn      bool
+		wantAttr      string
+	}{
+		{"", "", "default one-hop rule in effect", true, ""},
+		{"10.0.0.0/8, 203.0.113.7", "", "configured RATE_LIMIT_TRUSTED_PROXIES list in effect", false, "10.0.0.0/8,203.0.113.7/32"},
+		{"", "2", "configured RATE_LIMIT_TRUSTED_HOPS in effect", false, "2"},
+	} {
+		k, err := ParseKeyConfig(c.proxies, c.hops)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, warn, attrs := k.StartupNote("api")
+		if !strings.Contains(msg, c.wantMsg) || warn != c.wantWarn {
+			t.Errorf("(%q, %q): %q warn=%v, want %q warn=%v", c.proxies, c.hops, msg, warn, c.wantMsg, c.wantWarn)
+		}
+		if c.wantWarn && !strings.Contains(msg, "RATE_LIMIT_TRUSTED_PROXIES") {
+			t.Errorf("default note does not name RATE_LIMIT_TRUSTED_PROXIES: %q", msg)
+		}
+		if c.wantAttr != "" && fmt.Sprint(attrs[len(attrs)-1]) != c.wantAttr {
+			t.Errorf("(%q, %q): attrs %v, want last %q", c.proxies, c.hops, attrs, c.wantAttr)
 		}
 	}
 }

@@ -111,9 +111,8 @@ func main() {
 		FlowRateLimitWindow:   cfg.FlowRateLimitWindow,
 		RateLimitKey:          cfg.RateLimitKey,
 	}
-	if cfg.RateLimitKey.HopsIgnored() {
-		log.Warn("RATE_LIMIT_TRUSTED_HOPS is ignored because RATE_LIMIT_TRUSTED_PROXIES is set")
-	}
+	// Which rule keys anonymous callers (default one-hop vs configured).
+	cfg.RateLimitKey.LogStartup("api")
 	// Signed-in viewers are keyed on their account in privacy mode (sign-in),
 	// anonymous callers on their address (key).
 	perAccount := "off (no sign-in)"

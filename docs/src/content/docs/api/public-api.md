@@ -84,7 +84,14 @@ address (Docker's userland proxy, a Kubernetes `LoadBalancer` with
 in `RATE_LIMIT_TRUSTED_PROXIES`, or do not publish the API's port. If your
 proxy has a public address, every client behind it shares its bucket until you
 list it; the API logs a warning the first time it ignores `X-Forwarded-For`
-from a peer it does not trust.
+from a peer it does not trust. If anything appends to `X-Forwarded-For` before
+the proxy the API sees (a CDN, a cloud load balancer, a TLS proxy), the
+default is wrong even when that proxy is private: the key is then the address
+of the CDN edge or load balancer, every client behind it shares one bucket,
+and nothing is logged for it. List all of them in `RATE_LIMIT_TRUSTED_PROXIES`,
+CDN ranges and cluster CIDRs included. At startup the API logs which rule is
+in effect (`rate-limit key: default one-hop rule in effect ...` as a warning,
+or the configured list).
 
 **Trusted proxies.** With `RATE_LIMIT_TRUSTED_PROXIES` set, the
 API reads `X-Forwarded-For` only when the TCP peer is in one of the listed

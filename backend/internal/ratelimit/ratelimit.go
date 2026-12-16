@@ -37,6 +37,12 @@ type clientEntry struct {
 // X-Forwarded-For. Any other peer is keyed on its own address, so a caller
 // that reaches the service's port directly from a public address cannot
 // choose its key.
+//
+// The default is wrong when anything appends to X-Forwarded-For before the
+// proxy this service sees (a CDN, a cloud load balancer, a TLS proxy): the
+// rightmost entry is then that edge's address, and every client behind it
+// shares one bucket. Those deployments must list every such proxy in
+// RATE_LIMIT_TRUSTED_PROXIES; KeyConfig.LogStartup says so at startup.
 var defaultProxyPeers = mustParseTrustedProxies("127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,::1/128,fc00::/7")
 
 func mustParseTrustedProxies(list string) []netip.Prefix {

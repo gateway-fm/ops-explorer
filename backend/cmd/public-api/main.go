@@ -71,9 +71,8 @@ func main() {
 	if err != nil {
 		log.Fatal("invalid rate-limit key settings", "error", err)
 	}
-	if rateLimitKey.HopsIgnored() {
-		log.Warn("RATE_LIMIT_TRUSTED_HOPS is ignored because RATE_LIMIT_TRUSTED_PROXIES is set")
-	}
+	// Which rule keys callers (default one-hop vs configured).
+	rateLimitKey.LogStartup("public-api")
 
 	// Privacy mode (PRIVACY_MODE or PRIVACY_PROXY_URL set): the explorer
 	// reads chain data through the Open Privacy Suite, and this service,
