@@ -199,8 +199,10 @@ func (s *Server) requireStandalone(next http.Handler) http.Handler {
 }
 
 // PrivacyModeFromEnv reports privacy mode: PRIVACY_MODE set to anything but
-// "false", or PRIVACY_PROXY_URL set (the same rule as the frontend image's
-// entrypoint).
+// "false", or PRIVACY_PROXY_URL set. This is not the frontend image's rule:
+// its entrypoint checks PRIVACY_MODE (anything but "false") and
+// VITE_PRIVACY_MODE ("true"), and never reads PRIVACY_PROXY_URL. The two
+// agree on PRIVACY_MODE, which docker-compose.privacy.yml sets on both.
 func PrivacyModeFromEnv(getenv func(string) string) bool {
 	if pm := strings.TrimSpace(getenv("PRIVACY_MODE")); pm != "" && pm != "false" {
 		return true
@@ -212,7 +214,10 @@ func PrivacyModeFromEnv(getenv func(string) string) bool {
 // false). It refuses "true" in privacy mode (PRIVACY_MODE set to anything but
 // "false", or PRIVACY_PROXY_URL set): the public-api reads the indexer
 // directly, past the Open Privacy Suite, so serving these pages there would
-// bypass redaction. Same rule as the frontend image's entrypoint.
+// bypass redaction. The frontend image's entrypoint refuses
+// AGENT_ENDPOINTS=true on PRIVACY_MODE (anything but "false") or
+// VITE_PRIVACY_MODE=true instead; it does not read PRIVACY_PROXY_URL (see
+// PrivacyModeFromEnv).
 func AgentEndpointsFromEnv(getenv func(string) string) (bool, error) {
 	switch v := strings.TrimSpace(getenv("AGENT_ENDPOINTS")); v {
 	case "", "false":
