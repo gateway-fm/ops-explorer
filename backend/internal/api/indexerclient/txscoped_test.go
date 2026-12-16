@@ -14,8 +14,11 @@ import (
 	"explorer/internal/types"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	spb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 // pagedLogs serves total logs for one transaction in pages of the requested size,
@@ -292,5 +295,50 @@ func TestTxScopedOtherErrorsAreNotPruned(t *testing.T) {
 	}})
 	if _, err := p.GetAllLogsByTransaction(context.Background(), "0xtx"); !errors.Is(err, types.ErrHistoryPruned) {
 		t.Errorf("bare OutOfRange: err %v, want ErrHistoryPruned", err)
+	}
+}
+
+// rawOutOfRange is an OutOfRange status whose one detail is a
+// google.rpc.ErrorInfo carrying reason, written as raw wire bytes in an Any,
+// the way it arrives from the indexer. Nothing here builds an
+// errdetails.ErrorInfo, so the result does not depend on which packages the
+// test binary happens to register.
+func rawOutOfRange(reason string) error {
+	b := protowire.AppendTag(nil, 1, protowire.BytesType) // ErrorInfo.reason
+	b = protowire.AppendString(b, reason)
+	b = protowire.AppendTag(b, 2, protowire.BytesType) // ErrorInfo.domain
+	b = protowire.AppendString(b, "indexer.ops")
+	return status.ErrorProto(&spb.Status{
+		Code:    int32(codes.OutOfRange),
+		Message: "out of range",
+		Details: []*anypb.Any{{TypeUrl: "type.googleapis.com/google.rpc.ErrorInfo", Value: b}},
+	})
+}
+
+// asHistoryPruned reads the reason from the detail itself: HISTORY_PRUNED is
+// pruned history, any other reason (or an unreadable ErrorInfo) is a plain
+// OutOfRange, and other details are skipped.
+func TestAsHistoryPrunedReadsTheReason(t *testing.T) {
+	if err := asHistoryPruned(rawOutOfRange("HISTORY_PRUNED")); !errors.Is(err, types.ErrHistoryPruned) {
+		t.Errorf("HISTORY_PRUNED: err %v, want ErrHistoryPruned", err)
+	}
+	for _, reason := range []string{"SOMETHING_ELSE", "CURSOR_OUT_OF_RANGE", ""} {
+		if err := asHistoryPruned(rawOutOfRange(reason)); errors.Is(err, types.ErrHistoryPruned) || status.Code(err) != codes.OutOfRange {
+			t.Errorf("reason %q: err %v, want the OutOfRange as is", reason, err)
+		}
+	}
+	garbled := status.ErrorProto(&spb.Status{
+		Code:    int32(codes.OutOfRange),
+		Details: []*anypb.Any{{TypeUrl: "type.googleapis.com/google.rpc.ErrorInfo", Value: []byte{0xff, 0xff}}},
+	})
+	if err := asHistoryPruned(garbled); errors.Is(err, types.ErrHistoryPruned) {
+		t.Errorf("unreadable ErrorInfo: err %v, want the OutOfRange as is", err)
+	}
+	other := status.ErrorProto(&spb.Status{
+		Code:    int32(codes.OutOfRange),
+		Details: []*anypb.Any{{TypeUrl: "type.googleapis.com/google.rpc.DebugInfo", Value: nil}},
+	})
+	if err := asHistoryPruned(other); !errors.Is(err, types.ErrHistoryPruned) {
+		t.Errorf("OutOfRange with only a non-ErrorInfo detail: err %v, want ErrHistoryPruned", err)
 	}
 }
