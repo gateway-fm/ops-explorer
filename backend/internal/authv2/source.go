@@ -109,6 +109,15 @@ type Source struct {
 	setup    []byte
 }
 
+// ExplorerAudienceSuffix ends the audience of the read-only token OPS issues
+// to the Explorer: "<core audience>#explorer-read". The source must name such
+// an audience, so a token for the OPS Core audience is never accepted.
+const ExplorerAudienceSuffix = "#explorer-read"
+
+func explorerAudience(v string) bool {
+	return text(v, 256) && len(v) > len(ExplorerAudienceSuffix) && strings.HasSuffix(v, ExplorerAudienceSuffix)
+}
+
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 var envName = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
@@ -211,7 +220,7 @@ func ParseSource(raw []byte, expected [32]byte) (*Source, error) {
 	if e != nil || callback.Scheme+"://"+callback.Host != s.AppOrigin || callback.User != nil || callback.Opaque != "" || callback.RawQuery != "" || callback.ForceQuery || callback.Fragment != "" || callback.String() != s.CallbackURI || len(s.CallbackURI) > 2048 || callback.Path != "/api/auth/callback" || path.Clean(callback.Path) != callback.Path || strings.ContainsAny(s.CallbackURI, "%\\ \t\r\n") || strings.Contains(callback.Path, "//") {
 		return nil, ErrInvalid
 	}
-	if s.APIVersion != "ops.explorer-sso/v3" || s.Kind != "ExplorerSSO" || !namePattern.MatchString(s.ClientID) || !envName.MatchString(s.ClientSecret.FromEnv) || !text(s.Issuer, 2048) || !text(s.Audience, 256) || !uuid(s.RecoveryEpoch) || !s.Limits.valid() || len(s.Keys) < 1 || len(s.Keys) > 8 || len(s.Profiles) < 1 || len(s.Profiles) > 64 {
+	if s.APIVersion != "ops.explorer-sso/v3" || s.Kind != "ExplorerSSO" || !namePattern.MatchString(s.ClientID) || !envName.MatchString(s.ClientSecret.FromEnv) || !text(s.Issuer, 2048) || !explorerAudience(s.Audience) || !uuid(s.RecoveryEpoch) || !s.Limits.valid() || len(s.Keys) < 1 || len(s.Keys) > 8 || len(s.Profiles) < 1 || len(s.Profiles) > 64 {
 		return nil, ErrInvalid
 	}
 	if !identifier.MatchString(s.StateKey.ID) || !identifier.MatchString(s.TokenKey.ID) || s.StateKey.ID == s.TokenKey.ID || !envName.MatchString(s.StateKey.FromEnv) || !envName.MatchString(s.TokenKey.FromEnv) || s.StateKey.FromEnv == s.TokenKey.FromEnv || s.StateKey.FromEnv == s.ClientSecret.FromEnv || s.TokenKey.FromEnv == s.ClientSecret.FromEnv {

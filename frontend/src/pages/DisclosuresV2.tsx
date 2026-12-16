@@ -3,11 +3,12 @@ import { PageHeader } from '../components/PageHeader';
 import { InfoRow } from '../components/TransactionDetailPresentation';
 import { DisclosurePanelPresentation } from '../components/DisclosurePanelPresentation';
 import { DisclosureEventCards } from '../components/DisclosureEventCards';
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { useOPSLinks } from '../lib/opsConsole';
 import { appSession } from '../lib/v2Session';
 import { ownWallets, type OwnWallet } from '../lib/v2Wallet';
-import { disclosureResources, displayDisclosureTime, parseCasePage, parseDisclosureCase, parseDisclosureData, type CasePage, type DataActivity, type DataAddress, type DataCompliance, type DataEvent, type DataFinancePage, type DataEnvelope, type DataPage, type DataSanctions, type DataSummary, type DataTransaction, type DisclosureCase, type DisclosureLevel, type DisclosureResource } from '../lib/v2Disclosure';
+import { displayDisclosureTime, parseCasePage, parseDisclosureCase, parseDisclosureData, type CasePage, type DataActivity, type DataAddress, type DataCompliance, type DataEvent, type DataFinancePage, type DataEnvelope, type DataPage, type DataSanctions, type DataSummary, type DataTransaction, type DisclosureCase, type DisclosureResource } from '../lib/v2Disclosure';
 
 import { NativeReadState } from '../components/NativeReadPanels';
 import { readNarrowing } from '../lib/v2DisclosureFinance';
@@ -45,69 +46,29 @@ function query(cursor: string | null) { return cursor ? `?limit=50&cursor=${enco
 
 export function DisclosuresV2() { const identity = useIdentity(); return identity ? <Dashboard key={identity.activation} /> : null; }
 function Dashboard() {
-  const identity = useIdentity(), originalExpiry = useRef(identity?.expires ?? 0), deadlines = useRef(new Map<string, number>()), now = useDisplayClock();
+  const identity = useIdentity(), originalExpiry = useRef(identity?.expires ?? 0), deadlines = useRef(new Map<string, number>()), now = useDisplayClock(), ops = useOPSLinks();
   const [cursor, setCursor] = useState<string | null>(null);
   const cases = useRemote<CasePage>('/viewable-addresses' + query(cursor), parseCasePage);
   const wallets = useRemote<OwnWallet[]>('/eth/addresses', ownWallets, undefined, true);
   for (const record of cases.data?.items ?? []) deadlines.current.set(record.caseId, Math.min(deadlines.current.get(record.caseId) ?? Infinity, originalExpiry.current, record.expiresAt));
   return <section className="space-y-5"><PageHeader title="Auditor" subtitle="Approved disclosure cases available to your current identity"/><p className="text-sm text-neutral-500">Access follows approved rules. Each permitted disclosure is checked and recorded without asking the client to approve it.</p>
-    <DisclosurePanelPresentation title="Your wallets"><div className="p-4 space-y-3 text-sm"><Status {...wallets} />{wallets.data && <ul>{wallets.data.map(w => <li key={w.address} className="break-all"><Link className="text-primary hover:underline" to={'/addresses/' + w.address}><code>{w.address}</code></Link></li>)}</ul>}<Link className="text-primary" to="/wallets">Manage wallet links</Link></div></DisclosurePanelPresentation>
+    <DisclosurePanelPresentation title="Your wallets"><div className="p-4 space-y-3 text-sm"><Status {...wallets} />{wallets.data && <ul>{wallets.data.map(w => <li key={w.address} className="break-all"><Link className="text-primary hover:underline" to={'/addresses/' + w.address}><code>{w.address}</code></Link></li>)}</ul>}{ops.account && <a className="text-primary" href={ops.account} rel="noopener">Manage wallet links in OPS</a>}</div></DisclosurePanelPresentation>
     <DisclosurePanelPresentation title="Your cases"><div className="p-4 space-y-3 text-sm"><Status {...cases} />{cases.data && <><Table headings={['Reference', 'Purpose', 'Status', 'Expires', '']}>
       {cases.data.items.map(c => <tr key={c.caseId}><Cell>{c.caseReference}</Cell><Cell>{c.purpose}</Cell><Cell><CaseStatus status={displayStatus(c, deadlines.current.get(c.caseId)!, now)}/></Cell><Cell>{displayDisclosureTime(c.expiresAt)}</Cell><Cell><Link className="btn-secondary whitespace-nowrap" to={'/disclosures/cases/' + c.caseId}>Open case</Link></Cell></tr>)}
     </Table>{cases.data.items.length === 0 && <p>No cases on this page.</p>}<div className="flex flex-wrap gap-2"><button className="btn-secondary" disabled={!cases.data.nextCursor} onClick={() => setCursor(cases.data!.nextCursor)}>Next cases</button></div></>}<button className="btn-secondary" disabled={cases.loading} onClick={() => { setCursor(null); cases.reload(); }}>{cases.error ? 'Retry cases' : 'Refresh cases'}</button></div></DisclosurePanelPresentation>
-    <CreateCase onCreated={() => { setCursor(null); cases.reload(); }} />
+    <p className="text-sm text-neutral-500">Cases are opened and revoked in the OPS console. Explorer shows the cases available to you and their permitted data.{ops.disclosures && <> <a className="text-primary" href={ops.disclosures} rel="noopener">Manage cases in the OPS console</a></>}</p>
   </section>;
-}
-
-function localDate(seconds: number) { const date = new Date(seconds * 1000); return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
-function CreateCase({ onCreated }: { onCreated: () => void }) {
-  const identity = useIdentity(), navigate = useNavigate(), ticket = useRef(0), attempt = useRef<{ signature: string; body: string }>(undefined);
-  const now = Math.floor(Date.now() / 1000);
-  const [rule, setRule] = useState(''), [targets, setTargets] = useState(''), [addresses, setAddresses] = useState(''), [reference, setReference] = useState(''), [purpose, setPurpose] = useState(''), [legal, setLegal] = useState('');
-  const [from, setFrom] = useState(localDate(now - 3600)), [through, setThrough] = useState(localDate(now)), [minutes, setMinutes] = useState(15), [selected, setSelected] = useState<DisclosureResource[]>(disclosureResources.filter(resource => resource !== 'events')), [level, setLevel] = useState<DisclosureLevel>('pseudonymous');
-  const [busy, setBusy] = useState(false), [error, setError] = useState<string>();
-  useEffect(() => () => { ++ticket.current; }, []);
-  const submit = async (event: FormEvent) => {
-    event.preventDefault(); if (!identity || busy) return; const current = ++ticket.current; setBusy(true); setError(undefined);
-    try {
-      const start = Math.floor(new Date(from).getTime() / 1000), end = Math.floor(new Date(through).getTime() / 1000), actors = [...new Set(targets.split(/[\s,]+/).filter(Boolean))].sort();
-      if (!actors.length || actors.length > 256 || actors.some(a => !/^ops:p1:[A-Za-z0-9_-]{43}$/.test(a)) || !selected.length || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 43200) throw Error('Check the client identifiers, dates, resources and expiry.');
-      const values = [...new Set(addresses.split(/[\s,]+/).filter(Boolean).map(a => a.toLowerCase()))].sort();
-      if (values.length > 1024 || values.some(a => !/^0x[0-9a-f]{40}$/.test(a))) throw Error('Use complete wallet addresses for the address limit.');
-      const request = { ruleId: rule.trim(), recipientActorId: identity.actor, caseReference: reference, purpose, legalBasis: legal, scope: { targetActors: actors, resources: [...selected].sort(), addresses: { mode: values.length ? 'list' : 'all-target-addresses', values }, dataTime: { start, end }, level } };
-      const signature = JSON.stringify({ request, minutes });
-      if (attempt.current?.signature !== signature) attempt.current = { signature, body: JSON.stringify({ ...request, expiresAt: Math.floor(Date.now() / 1000) + minutes * 60, idempotencyKey: crypto.randomUUID() }) };
-      const raw = await appSession.disclosure<unknown>('/disclosure/cases', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: attempt.current.body });
-      const result = parseDisclosureCase(raw); if (current !== ticket.current) return; onCreated(); navigate('/disclosures/cases/' + result.caseId);
-    } catch (e) { if (current === ticket.current) setError(failure(e)); }
-    finally { if (current === ticket.current) setBusy(false); }
-  };
-  return <details className="card p-5"><summary className="cursor-pointer font-medium text-primary">Open a disclosure case</summary><form className="space-y-4 pt-4 text-sm" onSubmit={submit}>
-    <p>The approved rule limits the clients, dates and detail level you can request.</p>
-    <label className="block text-sm font-medium text-neutral-700">Approved rule ID<input required maxLength={128} value={rule} onChange={e => setRule(e.target.value)} className="input mt-1" /></label>
-    <label className="block text-sm font-medium text-neutral-700">Client actor IDs<textarea required value={targets} onChange={e => setTargets(e.target.value)} placeholder="ops:p1:…" className="input mt-1" /></label>
-    <label className="block text-sm font-medium text-neutral-700">Limit to these wallet addresses (optional)<textarea value={addresses} onChange={e => setAddresses(e.target.value)} placeholder="0x…" className="input mt-1" /><span className="mt-1 block text-xs font-normal text-neutral-500">Leave empty to request all eligible wallets of these clients. For a rule limited to named wallets, enter the permitted addresses.</span></label>
-    <label className="block text-sm font-medium text-neutral-700">Case reference<input required maxLength={256} value={reference} onChange={e => setReference(e.target.value)} className="input mt-1" /></label>
-    <label className="block text-sm font-medium text-neutral-700">Purpose<input required maxLength={1024} value={purpose} onChange={e => setPurpose(e.target.value)} className="input mt-1" /></label>
-    <label className="block text-sm font-medium text-neutral-700">Legal basis<input required maxLength={1024} value={legal} onChange={e => setLegal(e.target.value)} className="input mt-1" /></label>
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3"><label>From (local time)<input required type="datetime-local" value={from} onChange={e => setFrom(e.target.value)} className="input mt-1" /></label><label>Through (local time)<input required type="datetime-local" value={through} onChange={e => setThrough(e.target.value)} className="input mt-1" /></label><label>Case expires in minutes<input required type="number" min={1} max={43200} value={minutes} onChange={e => setMinutes(Number(e.target.value))} className="input mt-1" /></label></div>
-    <fieldset><legend>Data</legend><div className="flex flex-wrap gap-4">{disclosureResources.map(r => <label key={r}><input type="checkbox" checked={selected.includes(r)} onChange={e => setSelected(old => e.target.checked ? [...old, r] : old.filter(x => x !== r))} /> {labels[r]}</label>)}</div></fieldset>
-    {selected.includes('events') && <p className="text-neutral-500">Events needs explicit authority in the approved rule and case. It covers same-organization emitters in transactions whose sender or recipient is a target wallet. {level === 'full' ? 'Full Events reveals the whole event payload and may include other parties’ data.' : 'Topics, raw data and hashes will be withheld.'}</p>}
-    <label>Detail level<select value={level} onChange={e => setLevel(e.target.value as DisclosureLevel)} className="input mt-1"><option value="redacted">Redacted</option><option value="pseudonymous">Pseudonymous</option><option value="full">Full</option></select></label>
-    {error && <p role="alert" className="rounded-lg border border-error-200 bg-error-50 p-3 text-sm text-error-700">{error}</p>}<button className="btn-primary" disabled={busy} type="submit">{busy ? 'Opening case…' : 'Open case'}</button>
-  </form></details>;
 }
 
 export function DisclosureCaseV2() { const identity = useIdentity(), { caseId = '' } = useParams(); return identity ? <CasePanel key={identity.actor + identity.profile + identity.activation + caseId} caseId={caseId} /> : null; }
 function CasePanel({ caseId }: { caseId: string }) {
   const identity = useIdentity(), originalExpiry = useRef(identity?.expires ?? 0), deadline = useRef(originalExpiry.current), now = useDisplayClock();
-  const result = useRemote('/disclosure/cases/' + encodeURIComponent(caseId), parseDisclosureCase), [resource, setResource] = useState<DisclosureResource>(), [reason, setReason] = useState(''), [error, setError] = useState<string>(), [busy, setBusy] = useState(false);
+  const result = useRemote('/disclosure/cases/' + encodeURIComponent(caseId), parseDisclosureCase), [resource, setResource] = useState<DisclosureResource>();
   useEffect(() => { const refresh = () => { setResource(undefined); result.reload(); }; window.addEventListener('focus', refresh); return () => window.removeEventListener('focus', refresh); }, []);
   if (result.data) deadline.current = Math.min(deadline.current, result.data.expiresAt);
   const status = result.data ? displayStatus(result.data, deadline.current, now) : undefined;
   const available = status === 'open';
   const refresh = () => { setResource(undefined); result.reload(); };
-  const revoke = async () => { if (busy || !reason.trim()) return; setBusy(true); setError(undefined); try { await appSession.disclosure('/disclosure/cases/' + caseId + '/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) }); setResource(undefined); result.reload(); } catch (e) { setError(failure(e)); } finally { setBusy(false); } };
   return <section className="space-y-5">
     <PageHeader title={result.data?.caseReference ?? 'Disclosure case'} subtitle="Access through an approved disclosure case"><Link className="btn-secondary" to="/disclosures">All disclosures</Link></PageHeader>
     <button className="btn-secondary" disabled={result.loading} onClick={refresh}>{result.error ? 'Retry case' : 'Refresh case'}</button>
@@ -129,7 +90,6 @@ function CasePanel({ caseId }: { caseId: string }) {
     <div className="flex flex-wrap gap-2" role="group" aria-label="Case data">{result.data.scope.resources.map(r => <button className={resource === r ? 'btn-primary' : 'btn-secondary'} aria-pressed={resource === r} key={r} disabled={!available} onClick={() => setResource(r)}>{labels[r]}</button>)}</div>
     {resource && available && <ResourcePanel key={resource + result.data.version} record={result.data} resource={resource} sessionExpiresAt={deadline.current} />}
     <CaseAudit caseId={caseId} />
-    {available && <details className="card p-5"><summary className="cursor-pointer font-medium text-error-600">Revoke this case</summary><div className="mt-4 space-y-3"><p className="text-sm text-neutral-500">Revocation ends access through this case.</p><label className="block text-sm font-medium text-neutral-700">Revocation reason<input className="input mt-1" aria-label="Revocation reason" value={reason} maxLength={1024} onChange={e => setReason(e.target.value)} /></label><button className="btn-secondary text-error-600" disabled={busy || !reason.trim()} onClick={() => void revoke()}>Revoke case</button>{error && <p role="alert" className="rounded-lg border border-error-200 bg-error-50 p-3 text-sm text-error-700">{error}</p>}</div></details>}
   </>}</section>;
 }
 

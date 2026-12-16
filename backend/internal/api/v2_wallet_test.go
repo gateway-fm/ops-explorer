@@ -55,7 +55,7 @@ func newWalletAppFixture(t *testing.T) *walletAppFixture {
 		t.Fatal(e)
 	}
 	now := time.Now().Unix()
-	claims := jwt.MapClaims{"iss": "ops", "aud": "core", "sub": "ops:p1:" + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)), "jti": uuid.NewString(), "iat": now, "nbf": now, "exp": now + 300, "principal_kind": "human", "source_profile": "azure", "source_profile_digest": "sha256:" + strings.Repeat("a", 64), "identity_authority": "https://identity.test", "source_subject": "external", "source_verified_at": now, "claims_as_of": now, "facts": []map[string]string{{"kind": "group", "value": "finance"}}}
+	claims := jwt.MapClaims{"iss": "ops", "aud": "core#explorer-read", "sub": "ops:p1:" + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)), "jti": uuid.NewString(), "iat": now, "nbf": now, "exp": now + 300, "principal_kind": "human", "source_profile": "azure", "source_profile_digest": "sha256:" + strings.Repeat("a", 64), "identity_authority": "https://identity.test", "source_subject": "external", "source_verified_at": now, "claims_as_of": now, "facts": []map[string]string{{"kind": "group", "value": "finance"}}}
 	f.token, e = authv2test.Token(claims, "access", key)
 	if e != nil {
 		t.Fatal(e)
@@ -80,7 +80,7 @@ func newWalletAppFixture(t *testing.T) *walletAppFixture {
 	original := http.DefaultTransport
 	http.DefaultTransport = ops.Client().Transport
 	t.Cleanup(func() { http.DefaultTransport = original })
-	spec := authv2.SourceSpec{APIVersion: "ops.explorer-sso/v3", Kind: "ExplorerSSO", AppOrigin: "https://app.test", OPSOrigin: ops.URL, CallbackURI: "https://app.test/api/auth/callback", ClientID: "explorer", ClientSecret: authv2.SecretRef{FromEnv: "TEST_CLIENT"}, Issuer: "ops", Audience: "core", Keys: []authv2.PublicKey{{Kid: "access", Alg: "ML-DSA-65", Kty: "AKP", Pub: base64.RawURLEncoding.EncodeToString(public.Bytes())}}, Profiles: []authv2.Profile{{ID: "azure", Digest: "sha256:" + strings.Repeat("a", 64)}}, StateKey: authv2.KeyRef{ID: "state", FromEnv: "TEST_STATE"}, TokenKey: authv2.KeyRef{ID: "token", FromEnv: "TEST_TOKEN"}, RecoveryEpoch: uuid.NewString(), Limits: authv2.DefaultLimits(), Network: authv2.Network{ChainID: "100", GenesisHash: "0x" + strings.Repeat("1", 64)}, Retention: authv2.Retention{Enabled: false, BatchSize: 100, IntervalMillis: 1000}}
+	spec := authv2.SourceSpec{APIVersion: "ops.explorer-sso/v3", Kind: "ExplorerSSO", AppOrigin: "https://app.test", OPSOrigin: ops.URL, CallbackURI: "https://app.test/api/auth/callback", ClientID: "explorer", ClientSecret: authv2.SecretRef{FromEnv: "TEST_CLIENT"}, Issuer: "ops", Audience: "core#explorer-read", Keys: []authv2.PublicKey{{Kid: "access", Alg: "ML-DSA-65", Kty: "AKP", Pub: base64.RawURLEncoding.EncodeToString(public.Bytes())}}, Profiles: []authv2.Profile{{ID: "azure", Digest: "sha256:" + strings.Repeat("a", 64)}}, StateKey: authv2.KeyRef{ID: "state", FromEnv: "TEST_STATE"}, TokenKey: authv2.KeyRef{ID: "token", FromEnv: "TEST_TOKEN"}, RecoveryEpoch: uuid.NewString(), Limits: authv2.DefaultLimits(), Network: authv2.Network{ChainID: "100", GenesisHash: "0x" + strings.Repeat("1", 64)}, Retention: authv2.Retention{Enabled: false, BatchSize: 100, IntervalMillis: 1000}}
 	raw, _ := json.Marshal(spec)
 	source, e := authv2.ParseSource(raw, sha256.Sum256(raw))
 	if e != nil {
@@ -169,51 +169,46 @@ func (f *walletAppFixture) call(method, path, body string) *httptest.ResponseRec
 	return w
 }
 
+// The Explorer only lists the user's own wallets. Linking, verifying and
+// unlinking are account changes made in the OPS account page; the Explorer's
+// read-only token cannot make them, so those routes are not mounted.
 func TestV2WalletFixedWireAndIngress(t *testing.T) {
 	f := newWalletAppFixture(t)
 	address := "0x" + strings.Repeat("1", 40)
 	f.onWallet = func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Set-Cookie", "forbidden=upstream")
-		switch r.URL.Path {
-		case "/api/v2/eth/addresses":
-			_, _ = w.Write([]byte("[]\n"))
-		case "/api/v2/eth/link/challenge":
-			_, _ = w.Write([]byte(`{"nonce":"fixture","message":"native","expiresAt":"fixture"}`))
-		case "/api/v2/eth/link/verify":
-			_, _ = w.Write([]byte(`{"address":"` + address + `","status":"linked"}`))
-		case "/api/v2/eth/addresses/" + address:
-			raw, _ := io.ReadAll(r.Body)
-			if len(raw) != 0 {
-				t.Error("DELETE acquired a body")
-			}
-			_, _ = w.Write([]byte(`{"address":"` + address + `","status":"revoked"}`))
-		default:
-			t.Error("unexpected upstream route")
+		if r.Method != "GET" || r.URL.Path != "/api/v2/eth/addresses" {
+			t.Error("unexpected upstream route", r.Method, r.URL.Path)
 		}
+		_, _ = w.Write([]byte("[]\n"))
 	}
-	for _, v := range [][3]string{{"GET", "/api/eth/addresses", ""}, {"POST", "/api/eth/link/challenge", `{"address":"` + address + `"}`}, {"POST", "/api/eth/link/verify", `{"address":"` + address + `","nonce":"` + strings.Repeat("a", 64) + `","signature":"0x` + strings.Repeat("1", 130) + `"}`}, {"DELETE", "/api/eth/addresses/" + address, ""}} {
-		r := f.call(v[0], v[1], v[2])
-		if r.Code != 200 || r.Header().Get("Set-Cookie") != "" || r.Header().Get("Cache-Control") != "no-store" {
-			t.Fatal("finite native forwarding", v[0], r.Code)
-		}
+	r := f.call("GET", "/api/eth/addresses", "")
+	if r.Code != 200 || r.Header().Get("Set-Cookie") != "" || r.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("own wallet list forwarding", r.Code)
 	}
 	before := f.effects.Load()
-	for _, v := range [][3]string{{"POST", "/api/eth/link/challenge", `{"address":"` + address + `","address":"` + address + `"}`}, {"POST", "/api/eth/link/challenge", `{"address":"` + address + `","user":"other"}`}, {"GET", "/api/eth/addresses?actor=other", ""}, {"GET", "/api/eth/addresses", "{}"}, {"DELETE", "/api/eth/addresses/" + address, "{}"}, {"POST", "/api/eth/link/challenge", strings.Repeat("x", 8193)}, {"POST", "/api/eth/addresses/" + address + "/refresh-ens", "{}"}, {"GET", "/api/v1/eth/addresses", ""}} {
+	for _, v := range [][3]string{
+		{"POST", "/api/eth/link/challenge", `{"address":"` + address + `"}`},
+		{"POST", "/api/eth/link/verify", `{"address":"` + address + `","nonce":"` + strings.Repeat("a", 64) + `","signature":"0x` + strings.Repeat("1", 130) + `"}`},
+		{"DELETE", "/api/eth/addresses/" + address, ""},
+		{"GET", "/api/eth/addresses?actor=other", ""}, {"GET", "/api/eth/addresses", "{}"},
+		{"POST", "/api/eth/addresses/" + address + "/refresh-ens", "{}"}, {"GET", "/api/v1/eth/addresses", ""},
+	} {
 		r := f.call(v[0], v[1], v[2])
 		if r.Code < 400 {
-			t.Fatal("invalid surface accepted", v[0], r.Code)
+			t.Fatal("wallet change or invalid request accepted", v[0], v[1], r.Code)
 		}
 	}
 	if f.effects.Load() != before {
-		t.Fatal("invalid request reached OPS")
+		t.Fatal("refused request reached OPS")
 	}
 	preflight := f.request("OPTIONS", "/api/eth/addresses/"+address, nil)
 	preflight.Header.Set("Access-Control-Request-Method", "DELETE")
 	preflight.Header.Set("Access-Control-Request-Headers", authv2.SessionHeader)
 	w := httptest.NewRecorder()
 	f.server.Handler().ServeHTTP(w, preflight)
-	if w.Code != 204 {
-		t.Fatal("registered DELETE preflight", w.Code)
+	if w.Code == 204 {
+		t.Fatal("unlink preflight still admitted")
 	}
 }
 
@@ -231,10 +226,9 @@ func TestV2WalletCaptureChangesBeforeAndAfterForward(t *testing.T) {
 	for _, phase := range []string{"before", "after"} {
 		t.Run(phase, func(t *testing.T) {
 			f := newWalletAppFixture(t)
-			address := "0x" + strings.Repeat("1", 40)
 			entered, release := make(chan struct{}), make(chan struct{})
 			defer closeIfOpen(release)
-			body := io.Reader(strings.NewReader(`{"address":"` + address + `"}`))
+			body := io.Reader(strings.NewReader(""))
 			if phase == "before" {
 				body = &walletHeldBody{started: entered, release: release, body: body}
 			} else {
@@ -244,7 +238,7 @@ func TestV2WalletCaptureChangesBeforeAndAfterForward(t *testing.T) {
 					_, _ = w.Write([]byte(`{"private":"original Actor"}`))
 				}
 			}
-			r := f.request("POST", "/api/eth/link/challenge", body)
+			r := f.request("GET", "/api/eth/addresses", body)
 			out := httptest.NewRecorder()
 			done := make(chan struct{})
 			go func() { defer close(done); f.server.Handler().ServeHTTP(out, r) }()

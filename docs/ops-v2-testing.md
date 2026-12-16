@@ -21,7 +21,7 @@ than an existing deployment. The application never receives the owner DSN.
 
 The required checks cover original-token verification and one-use callback,
 durable commit/output withholding, session changes, lossless ordinary reads,
-disclosure forwarding and wallet actions. Their upstream OPS service is a
+disclosure read forwarding and the own wallet list. Their upstream OPS service is a
 controlled TLS protocol fixture. The complete OPS/issuer/browser/chain
 walkthrough is a separate cross-repository check; these tests do not claim
 hosted Azure, physical wallet-extension or live-chain qualification.

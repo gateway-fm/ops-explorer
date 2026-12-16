@@ -104,3 +104,27 @@ func TestV2DisclosureEventsUsesExistingBoundedReadForwarding(t *testing.T) {
 		}
 	}
 }
+
+// Case management belongs to the OPS console: the Explorer's read-only token
+// cannot create or revoke a case, so the Explorer forwards neither request.
+func TestV2DisclosureNeverForwardsCaseCreateOrRevoke(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	for _, prefix := range []string{"/api", "/api/v1", "/api/v2"} {
+		for _, input := range []struct{ path, body string }{
+			{prefix + "/disclosure/cases", `{"ruleId":"r","recipientActorId":"x","caseReference":"c","purpose":"p","legalBasis":"l","scope":{},"expiresAt":1,"idempotencyKey":"k"}`},
+			{prefix + "/disclosure/cases/" + id + "/revoke", `{"reason":"done"}`},
+		} {
+			request := httptest.NewRequest("POST", input.path, strings.NewReader(input.body))
+			request.Header.Set("Content-Type", "application/json")
+			if method, path, _, err := disclosureOperation(request); err == nil {
+				t.Fatalf("forwarded %s as %s %s", input.path, method, path)
+			}
+		}
+	}
+	// Reading a case and its audit history remain available.
+	for _, path := range []string{"/api/disclosure/cases?role=recipient", "/api/disclosure/cases/" + id, "/api/disclosure/cases/" + id + "/audit?limit=10"} {
+		if _, _, _, err := disclosureOperation(httptest.NewRequest("GET", path, nil)); err != nil {
+			t.Fatal("case read refused", path, err)
+		}
+	}
+}

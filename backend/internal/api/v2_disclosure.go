@@ -29,11 +29,11 @@ func (s *Server) setupV2DisclosureRoutes(router chi.Router) {
 	for _, path := range []string{"/viewable-addresses", "/grant/{grant_id}/resolve/{address_id}", "/grant/{grant_id}/{address_id}/transactions", "/grant/{grant_id}/{address_id}/transactions/{tx_hash}", "/grant/{grant_id}/activity"} {
 		router.Get(path, s.handleV2Disclosure)
 	}
+	// Reads only. Creating and revoking a case are managed in the OPS
+	// console; OPS refuses both for the Explorer's read-only token.
 	router.Get("/disclosure/cases", s.handleV2Disclosure)
-	router.Post("/disclosure/cases", s.handleV2Disclosure)
 	router.Get("/disclosure/cases/{case_id}", s.handleV2Disclosure)
 	router.Get("/disclosure/cases/{case_id}/audit", s.handleV2Disclosure)
-	router.Post("/disclosure/cases/{case_id}/revoke", s.handleV2Disclosure)
 	router.Post("/disclosure/cases/{case_id}/read", s.handleV2Disclosure)
 }
 
@@ -182,14 +182,12 @@ func disclosureOperation(request *http.Request) (string, string, []byte, error) 
 	case path == "/disclosure/cases" && method == "GET":
 		allowed = []string{"role", "organizationId", "cursor", "limit"}
 		valid = true
-	case path == "/disclosure/cases" && method == "POST":
-		valid = true
 	case len(parts) == 2 && method == "GET":
 		valid = true
 	case len(parts) == 3 && parts[2] == "audit" && method == "GET":
 		allowed = []string{"cursor", "limit"}
 		valid = true
-	case len(parts) == 3 && (parts[2] == "read" || parts[2] == "revoke") && method == "POST":
+	case len(parts) == 3 && parts[2] == "read" && method == "POST":
 		valid = true
 	}
 	if !valid {

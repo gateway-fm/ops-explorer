@@ -54,8 +54,11 @@ a request to the wallet it cannot cancel or automatically retry that request;
 an interrupted result must be reconciled before sending again.
 
 Disclosure cases use standing approved rules and the existing protected-data
-API, without customer approval. Event disclosure reads are unavailable;
-mixed cases show this limitation and retain their other supported resources.
+API, without customer approval. Explorer lists the cases available to the
+signed-in actor and reads their permitted data; opening and revoking a case
+happen in the OPS console, because the Explorer's read-only token cannot manage
+cases. Event disclosure reads are unavailable; mixed cases show this limitation
+and retain their other supported resources.
 
 ## Approved source and deployment
 
@@ -67,7 +70,7 @@ origins are rejected.
 | --- | --- |
 | `appOrigin`, `opsOrigin`, `callbackURI` | Canonical HTTPS origins and registered callback exactly `appOrigin + "/api/auth/callback"`. Preserve the configured Host through the reverse proxy. Forwarded-host headers and arbitrary callback prefixes are not supported. |
 | `clientId`, `clientSecret.fromEnv` | Registered confidential OPS client and its dedicated 32–256 byte printable secret reference. |
-| `issuer`, `audience`, `keys: [{kid,alg,kty,pub}]` | Exact original-token issuer and audience and 1–8 approved ML-DSA-65 public keys. Use the same keys as the OPS identity catalog, with `alg: "ML-DSA-65"`, `kty: "AKP"` and the 1,952 public bytes in canonical unpadded base64url. Keys are pinned locally. |
+| `issuer`, `audience`, `keys: [{kid,alg,kty,pub}]` | Exact token issuer and audience and 1–8 approved ML-DSA-65 public keys. The audience is the Explorer read audience OPS issues to this client, `<core audience>#explorer-read` (for example `core#explorer-read`); a source naming any other audience is rejected, so a token for the OPS Core audience is never accepted. Use the same keys as the OPS identity catalog, with `alg: "ML-DSA-65"`, `kty: "AKP"` and the 1,952 public bytes in canonical unpadded base64url. Keys are pinned locally. |
 | `profiles: [{id,digest}]` | 1–64 exact approved source-profile IDs and their `sha256:` identity-profile digests. |
 | `stateKey`, `tokenKey` | Distinct `{id,fromEnv}` references to distinct nonzero 32-byte AES keys, supplied as canonical unpadded base64url environment values. Both AES keys must differ from the client secret. Keep them dedicated to their own roles. |
 | `recoveryEpoch` | Nonzero canonical UUID chosen for the drained deployment. |

@@ -40,13 +40,13 @@ func NewV2(session *authv2.Service, provider *V2ReadClient, port int) (*Server, 
 		}
 		s.router.Method(method, route, http.HandlerFunc(session.Auth))
 	}
+	// The Explorer only lists the user's own wallets. Linking and unlinking
+	// are account changes made in the OPS account page; OPS refuses them for
+	// the Explorer's read-only token.
 	s.router.Group(func(r chi.Router) {
 		r.Use(v2WalletDeadline)
 		r.Use(session.Protected)
 		r.Get("/api/eth/addresses", s.handleV2Wallet)
-		r.Post("/api/eth/link/challenge", s.handleV2Wallet)
-		r.Post("/api/eth/link/verify", s.handleV2Wallet)
-		r.Delete("/api/eth/addresses/{address}", s.handleV2Wallet)
 	})
 	for _, prefix := range []string{"/api", "/api/v1", "/api/v2"} {
 		s.router.Group(func(r chi.Router) {
