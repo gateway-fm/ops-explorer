@@ -572,12 +572,13 @@ export const api = {
   // The backend builds SSO login and privacy mode from the same
   // PRIVACY_PROXY_URL, so the anonymous /auth/status `enabled` flag is the
   // privacy flag without the cost of a /stats computation. Older backends
-  // omit `enabled`; only then fall back to /stats.
+  // omit `enabled`; only then fall back to /stats. A missing flag on both
+  // endpoints leaves the mode unknown.
   getPrivacyEnabled: async () => {
     const status = await fetchAPI<{ enabled?: boolean }>('/auth/status', { credentials: 'omit' }, null);
     if (typeof status.enabled === 'boolean') return status.enabled;
     const stats = await fetchAPI<ChainStats>('/stats', { credentials: 'omit' }, null);
-    return stats.privacyEnabled ?? false;
+    return typeof stats.privacyEnabled === 'boolean' ? stats.privacyEnabled : null;
   },
 
   // Build identity of the running backend, stamped via -ldflags. Surfaced in

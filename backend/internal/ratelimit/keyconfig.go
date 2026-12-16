@@ -77,10 +77,8 @@ func (k KeyConfig) String() string {
 // StartupNote is the startup log line that says which key rule is in effect:
 // the default one-hop rule, the configured proxy list, or a hop count. The
 // default rule trusts the rightmost X-Forwarded-For entry from a private
-// peer, so behind a CDN, a cloud load balancer or a TLS proxy that appends to
-// X-Forwarded-For before the proxy this service sees, that entry is the edge's
-// address and every visitor behind one edge shares a bucket. The line says so,
-// since nothing else would show it. warn is true for that default.
+// peer, so clients can share a bucket when that entry is an upstream proxy.
+// warn is true for that default.
 func (k KeyConfig) StartupNote(service string) (msg string, warn bool, attrs []any) {
 	attrs = []any{"service", service, "key", k.String()}
 	switch {
@@ -97,8 +95,8 @@ func (k KeyConfig) StartupNote(service string) (msg string, warn bool, attrs []a
 	default:
 		return "rate-limit key: default one-hop rule in effect (rightmost X-Forwarded-For entry from a loopback/private/shared-address peer). " +
 			"If a CDN, cloud load balancer or TLS proxy appends to X-Forwarded-For before the proxy this service sees, " +
-			"list it in RATE_LIMIT_TRUSTED_PROXIES (CDN ranges and cluster CIDRs included), " +
-			"or every visitor behind one edge shares a bucket", true, attrs
+			"set RATE_LIMIT_TRUSTED_PROXIES to the dedicated addresses of the forwarding proxies, " +
+			"including this service's immediate peer, or clients may share a proxy's bucket", true, attrs
 	}
 }
 

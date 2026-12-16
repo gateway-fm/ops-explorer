@@ -87,6 +87,7 @@ function TransactionDetailView({ hash }: { hash?: string }) {
   // nothing is cached under the wrong viewer.
   const { isAuthenticated, isLoading: authLoading, auth } = useAuth();
   const { token: viewAsToken } = useImpersonation();
+  const canLookUpSignatures = usePrivacyStatus() === false && features().externalSignatureLookup;
   const viewer = authLoading ? null : [isAuthenticated ? auth.did : null, viewAsToken];
 
   const { data: tx, isLoading, error } = useQuery({
@@ -405,7 +406,7 @@ function TransactionDetailView({ hash }: { hash?: string }) {
       {activeTab === 'logs' && hasLogs && (
         <div className="space-y-4">
           {(logs ?? []).map((log) => (
-            <LogCard key={`${log.txHash}-${log.logIndex}`} log={log} />
+            <LogCard key={`${log.txHash}-${log.logIndex}`} log={log} canLookUpSignatures={canLookUpSignatures} />
           ))}
           <ShowMore hasMore={logPages.hasMore} loading={logPages.loadingMore} failed={logPages.loadMoreFailed} pruned={logPages.historyPruned} onMore={logPages.loadMore} testId="logs-show-more" />
         </div>
@@ -578,7 +579,7 @@ function DecodedEventSection({ decoded, methodId }: { decoded: DecodedEvent; met
   );
 }
 
-function LogCard({ log }: { log: Log }) {
+function LogCard({ log, canLookUpSignatures }: { log: Log; canLookUpSignatures: boolean }) {
   const topics = [
     { index: 0, value: log.topic0 },
     { index: 1, value: log.topic1 },
@@ -590,12 +591,8 @@ function LogCard({ log }: { log: Log }) {
   const localDecoded = decodeEvent(log.topic0, log.topic1, log.topic2, log.topic3, log.data || '');
   const methodId = log.topic0 ? getMethodId(log.topic0) : '';
 
-  // Check if we need to fetch from 4byte.directory. Never in privacy mode: the
-  // topics are viewer-scoped data and must not leave for an outside service.
-  // Both signals must say standalone (the image's VITE_PRIVACY_MODE and the
-  // backend's flag), and nothing is sent before the backend has answered.
-  const backendPrivacy = usePrivacyStatus();
-  const needsFetch = features().externalSignatureLookup && backendPrivacy === false
+  // Only a confirmed standalone deployment sends topics to 4byte.directory.
+  const needsFetch = canLookUpSignatures
     && !localDecoded && !!log.topic0 && !KNOWN_EVENTS[log.topic0.toLowerCase()];
 
   // Fetch from 4byte.directory for unknown events

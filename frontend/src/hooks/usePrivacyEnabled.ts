@@ -1,10 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 
-// The backend's privacy flag: undefined until the backend has answered (or if
-// it could not be read). Callers that must fail closed, such as anything that
-// sends data to an outside service, treat undefined as "privacy on".
-export function usePrivacyStatus(): boolean | undefined {
+// A false result confirms standalone mode. Pending or failed reads are
+// undefined, and backends that omit the flag return null.
+export function usePrivacyStatus(): boolean | null | undefined {
   const { data } = useQuery({
     queryKey: ['privacy-enabled'],
     queryFn: api.getPrivacyEnabled,

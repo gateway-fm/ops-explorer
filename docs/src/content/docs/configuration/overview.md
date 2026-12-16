@@ -155,23 +155,21 @@ How the API finds an anonymous caller's address:
 - **Default.** With neither `RATE_LIMIT_TRUSTED_*` variable set, the API trusts
   the one address the proxy in front of it (the frontend's nginx, or an ingress
   that routes `/api` to the API) appends to `X-Forwarded-For`, and only when the
-  request comes from a loopback, private or shared address. That is right only
-  when that proxy is the first thing to append to `X-Forwarded-For`: the
-  visitor's browser connects to it, or to something that does not touch the
-  header.
+  request comes from a loopback, private or shared address. The appended
+  address must be the client's address for this rule to distinguish clients.
 - **Anything else that appends to `X-Forwarded-For`.** If anything appends to
   `X-Forwarded-For` before the proxy the API sees (a CDN, a cloud load
   balancer, a TLS proxy on the host, another ingress), the default rule is not
   enough, even when the proxy the API sees is private. For example, with a CDN,
   then a load balancer, then a private ingress that routes `/api` to the API,
-  the default rule keys on the CDN edge's address, so every anonymous visitor
-  served by that edge shares one limit (signed-in users are not affected).
-  Nothing is logged for this. List every such proxy in
-  `RATE_LIMIT_TRUSTED_PROXIES`: the CDN's published address ranges, the load
-  balancer's range, the cluster or pod CIDRs of the ingress, and the frontend's
-  nginx (its container network range) when requests go through it. Leaving the
-  proxy the API sees out is worse: its header is then ignored and every
-  anonymous caller shares that proxy's limit.
+  the default rule may use an upstream proxy address. Anonymous visitors
+  routed through that proxy then share one limit. Signed-in privacy-mode
+  visitors have a separate limit per account. Set `RATE_LIMIT_TRUSTED_PROXIES`
+  to the addresses of the API's immediate proxy and the upstream proxies
+  that append to the header. Include the CDN's published ranges, load balancer
+  addresses, and any ingress or nginx network ranges reserved for those proxies.
+  Use ranges dedicated to proxy traffic. If the immediate proxy is absent
+  from the list, the API ignores its header and uses the proxy's own bucket.
 - **Direct access.** The base Compose file publishes the API's port. A caller
   that reaches that port directly from a loopback or private address, or through
   something that rewrites the source address (Docker's userland proxy, a
@@ -184,3 +182,8 @@ The API logs the rule it uses at startup: `rate-limit key: default one-hop rule 
 RATE_LIMIT_TRUSTED_PROXIES list in effect ... trustedProxies=...`, followed by
 `transaction flow rate limit ... key=... perAccount=...`. The public API logs
 the same `rate-limit key:` line.
+
+**Action required on upgrade.** For deployments with more than one proxy
+appending to `X-Forwarded-For`, review the proxy list on both APIs before
+enabling Flow. Verify that the proxies preserve the original client address
+and check the startup log for the configured list.

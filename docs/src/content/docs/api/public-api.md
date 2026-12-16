@@ -86,10 +86,10 @@ proxy has a public address, every client behind it shares its bucket until you
 list it; the API logs a warning the first time it ignores `X-Forwarded-For`
 from a peer it does not trust. If anything appends to `X-Forwarded-For` before
 the proxy the API sees (a CDN, a cloud load balancer, a TLS proxy), the
-default is wrong even when that proxy is private: the key is then the address
-of the CDN edge or load balancer, every client behind it shares one bucket,
-and nothing is logged for it. List all of them in `RATE_LIMIT_TRUSTED_PROXIES`,
-CDN ranges and cluster CIDRs included. At startup the API logs which rule is
+default rule can use an upstream proxy's address even when the immediate peer
+is private. Clients then share that proxy's bucket. Include the immediate peer and
+all forwarding proxy addresses in `RATE_LIMIT_TRUSTED_PROXIES`, using ranges
+reserved for those proxies. At startup the API logs which rule is
 in effect (`rate-limit key: default one-hop rule in effect ...` as a warning,
 or the configured list).
 

@@ -439,10 +439,14 @@ describe('TransactionDetail', () => {
       expect(seen).toEqual([]);
     });
 
-    it('sends nothing when the backend reports privacy mode', async () => {
+    it.each([
+      ['privacy mode', { enabled: true }],
+      ['no mode', {}],
+    ])('sends nothing when the backend reports %s', async (_label, status) => {
       const seen: string[] = [];
       server.use(
-        http.get(`${API}/auth/status`, () => HttpResponse.json({ authenticated: false, enabled: true })),
+        http.get(`${API}/auth/status`, () => HttpResponse.json({ authenticated: false, ...status })),
+        http.get(`${API}/stats`, () => HttpResponse.json({})),
         fourByte(seen), ...txEndpoints({ logs: [unknownLog()] }), noContract(),
       );
       mount();

@@ -8,10 +8,10 @@ package publicapi
 
 import (
 	"context"
-	"fmt"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -700,34 +700,51 @@ func TestLLMMD_StatsBoundHoldsWhenTheProviderIgnoresTheContext(t *testing.T) {
 	block := make(chan struct{})
 	defer close(block)
 	s := mdServer(&mdProvider{statsBlock: block}, 100000)
-	s.mdStatsTimeout = 50 * time.Millisecond
-
-	start := time.Now()
-	if _, err := s.optionalChainStats(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("err %v, want DeadlineExceeded", err)
+	withinBound := func(name string, run func() error) error {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- run() }()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s waited for the blocked stats provider", name)
+			return nil
+		}
 	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("waited %v past a 50ms bound", d)
+
+	s.mdStatsTimeout = 50 * time.Millisecond
+	err := withinBound("stats deadline", func() error {
+		_, err := s.optionalChainStats(context.Background())
+		return err
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err %v, want DeadlineExceeded", err)
 	}
 
 	s.mdStatsTimeout = time.Hour
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(20*time.Millisecond, cancel)
-	start = time.Now()
-	if _, err := s.optionalChainStats(ctx); !errors.Is(err, context.Canceled) {
+	defer cancel()
+	timer := time.AfterFunc(20*time.Millisecond, cancel)
+	defer timer.Stop()
+	err = withinBound("caller cancellation", func() error {
+		_, err := s.optionalChainStats(ctx)
+		return err
+	})
+	if !errors.Is(err, context.Canceled) {
 		t.Errorf("caller gave up: err %v, want Canceled", err)
-	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("caller gave up but waited %v", d)
 	}
 
 	s.mdStatsTimeout = 50 * time.Millisecond
-	start = time.Now()
-	if w := mdGet(s, "/stats/llm.md"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), mdStatsUnavailable) {
-		t.Errorf("status %d, want 200 with unavailable totals: %s", w.Code, w.Body)
-	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("/stats/llm.md took %v", d)
+	err = withinBound("Markdown stats page", func() error {
+		w := mdGet(s, "/stats/llm.md")
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), mdStatsUnavailable) {
+			return fmt.Errorf("status %d, want 200 with unavailable totals: %s", w.Code, w.Body)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Error(err)
 	}
 }
 
