@@ -2,7 +2,9 @@ package publicapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -143,6 +145,12 @@ func offsetPaginated[T any](data []T, total int64, page, pageSize int) types.Off
 // --- Health ---
 
 func (s *Server) handleHealthCheck(w http.ResponseWriter, r *http.Request) {
+	// In privacy mode nothing here reads the indexer, so it is not a
+	// dependency of this service's health.
+	if s.privacyMode {
+		writeJSON(w, map[string]any{"status": "healthy"})
+		return
+	}
 	_, err := s.provider.GetLatestBlockNumber(r.Context())
 	if err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -303,9 +311,12 @@ func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request
 		hash = "0x" + hash
 	}
 
-	logs, err := s.provider.GetLogsByTransaction(r.Context(), hash)
-	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := api.TxScopedPageParams(r)
+	logs, next, err := s.provider.GetLogsByTransactionPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		writeError(w, err.Error(), api.TxScopedPageStatus(err))
 		return
 	}
 
@@ -313,7 +324,9 @@ func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request
 		logs = []types.Log{}
 	}
 
-	writeJSON(w, logs)
+	page := cursorPage(logs, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 func (s *Server) handleGetTransactionTransfers(w http.ResponseWriter, r *http.Request) {
@@ -322,13 +335,22 @@ func (s *Server) handleGetTransactionTransfers(w http.ResponseWriter, r *http.Re
 		hash = "0x" + hash
 	}
 
-	transfers, err := s.provider.GetTransfersByTransaction(r.Context(), hash)
-	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := api.TxScopedPageParams(r)
+	transfers, next, err := s.provider.GetTransfersByTransactionPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		writeError(w, err.Error(), api.TxScopedPageStatus(err))
 		return
 	}
 
-	writeJSON(w, transfers)
+	if transfers == nil {
+		transfers = []types.TokenTransfer{}
+	}
+
+	page := cursorPage(transfers, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.Request) {
@@ -337,9 +359,12 @@ func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.
 		hash = "0x" + hash
 	}
 
-	internalTxs, err := s.provider.GetInternalTransactionsByTx(r.Context(), hash)
-	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := api.TxScopedPageParams(r)
+	internalTxs, next, err := s.provider.GetInternalTransactionsByTxPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		writeError(w, err.Error(), api.TxScopedPageStatus(err))
 		return
 	}
 
@@ -347,7 +372,9 @@ func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.
 		internalTxs = []types.InternalTransaction{}
 	}
 
-	writeJSON(w, internalTxs)
+	page := cursorPage(internalTxs, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 // --- Addresses ---
@@ -758,11 +785,20 @@ func (s *Server) handleSearchSuggestions(w http.ResponseWriter, r *http.Request)
 
 // --- Stats ---
 
+// handleGetStats follows the explorer API's ChainStats contract: a value the
+// source cannot provide is listed in `unavailable` with a zero placeholder,
+// and a failed source marks every value unavailable.
 func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
-	stats, err := s.provider.GetChainStats(r.Context())
-	if err != nil {
-		stats = &types.ChainStats{}
+	upstream, err := s.provider.GetChainStats(r.Context())
+	var stats types.ChainStats
+	if err != nil || upstream == nil {
+		stats.Unavailable = types.ChainStatFields()
+	} else {
+		// Copy: the provider's stats may be a shared cache entry.
+		stats = *upstream
+		stats.Unavailable = slices.Clone(upstream.Unavailable)
 	}
+	stats.ZeroUnavailable()
 	writeJSON(w, stats)
 }
 

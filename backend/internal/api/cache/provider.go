@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -30,13 +31,29 @@ type CachingProvider struct {
 	history    *TTLCache[[]types.TxHistoryPoint]
 	contract   *TTLCache[*types.Contract]
 	gas        *TTLCache[gasResult]
+
+	// unverified, when set (WithUnverifiedContractTTL), holds GetContract
+	// answers that are not a verified contract (nil included) for a shorter
+	// TTL than contract, so a process that cannot see verifications happen
+	// (the public-api) shows a new verification within that TTL.
+	unverified *TTLCache[*types.Contract]
+}
+
+// Option configures a CachingProvider.
+type Option func(*CachingProvider)
+
+// WithUnverifiedContractTTL keeps GetContract answers that are not a verified
+// contract for ttl instead of the 5-minute contract TTL. For a process that
+// does not serve verifications itself and so never calls InvalidateContract.
+func WithUnverifiedContractTTL(ttl time.Duration) Option {
+	return func(p *CachingProvider) { p.unverified = New[*types.Contract](10_000, ttl) }
 }
 
 type gasResult struct {
 	Slow, Normal, Fast, BaseFee *uint64
 }
 
-func NewProvider(inner api.DataProvider) *CachingProvider {
+func NewProvider(inner api.DataProvider, opts ...Option) *CachingProvider {
 	// P-1: structurally refuse to cache a caller-scoped provider. The
 	// CachingProvider keys entries purely on method arguments, so wrapping a
 	// per-caller (RBAC-redacted) provider here would serve one caller's view to
@@ -50,7 +67,7 @@ func NewProvider(inner api.DataProvider) *CachingProvider {
 			"argument-keyed cache would leak one user's view to another. Do not " +
 			"enable the provider cache in privacy mode (ENABLE_PROVIDER_CACHE must be off).")
 	}
-	return &CachingProvider{
+	p := &CachingProvider{
 		DataProvider: inner,
 		chainStats:   New[*types.ChainStats](16, 2*time.Second),
 		blocks:       New[[]types.Block](16, 1*time.Second),
@@ -59,11 +76,31 @@ func NewProvider(inner api.DataProvider) *CachingProvider {
 		contract:     New[*types.Contract](10_000, 5*time.Minute),
 		gas:          New[gasResult](8, 3*time.Second),
 	}
+	for _, o := range opts {
+		o(p)
+	}
+	return p
 }
 
+// chainStatsFetchTimeout bounds the shared upstream chain-stats fetch. It is
+// the explorer API router's 30 s request timeout, the longest any caller of
+// GetChainStats waits.
+const chainStatsFetchTimeout = 30 * time.Second
+
+// GetChainStats serves the chain stats from the cache. Callers wait with
+// different deadlines (the public API's /api/v1/stats has the router's 30 s,
+// its Markdown pages and MCP tool 6 s), so the upstream fetch does not run on
+// the context of whichever caller happens to start it: it runs on a detached
+// context bounded by chainStatsFetchTimeout. A short-deadline caller that
+// starts the fetch on a cold cache gives up at its own deadline without
+// cancelling the fetch, and the callers that joined it still get the value,
+// which is cached as usual.
 func (p *CachingProvider) GetChainStats(ctx context.Context) (*types.ChainStats, error) {
-	return p.chainStats.Get("stats", func() (*types.ChainStats, error) {
-		return p.DataProvider.GetChainStats(ctx)
+	detached := context.WithoutCancel(ctx)
+	return p.chainStats.GetCtx(ctx, "stats", func() (*types.ChainStats, error) {
+		fetchCtx, cancel := context.WithTimeout(detached, chainStatsFetchTimeout)
+		defer cancel()
+		return p.DataProvider.GetChainStats(fetchCtx)
 	})
 }
 
@@ -96,9 +133,41 @@ func (p *CachingProvider) GetTransactionHistory(ctx context.Context, intervalSec
 
 func (p *CachingProvider) GetContract(ctx context.Context, address string) (*types.Contract, error) {
 	key := strings.ToLower(address)
-	return p.contract.Get(key, func() (*types.Contract, error) {
-		return p.DataProvider.GetContract(ctx, address)
+	if p.unverified == nil {
+		return p.contract.Get(key, func() (*types.Contract, error) {
+			return p.DataProvider.GetContract(ctx, address)
+		})
+	}
+	if c, ok := p.unverified.lru.Get(key); ok {
+		return c, nil
+	}
+	c, err := p.contract.Get(key, func() (*types.Contract, error) {
+		c, err := p.DataProvider.GetContract(ctx, address)
+		if err == nil && (c == nil || !c.IsVerified) {
+			// An error keeps it out of the long-TTL cache; unwrapped below.
+			return nil, notVerified{c}
+		}
+		return c, err
 	})
+	var nv notVerified
+	if errors.As(err, &nv) {
+		p.unverified.lru.Add(key, nv.c)
+		return nv.c, nil
+	}
+	return c, err
+}
+
+// notVerified carries a GetContract answer past the contract cache unstored.
+type notVerified struct{ c *types.Contract }
+
+func (notVerified) Error() string { return "contract not verified" }
+
+func (p *CachingProvider) InvalidateContract(address string) {
+	key := strings.ToLower(address)
+	p.contract.Delete(key)
+	if p.unverified != nil {
+		p.unverified.Delete(key)
+	}
 }
 
 func (p *CachingProvider) GetGasPrices(ctx context.Context, numBlocks int) (*uint64, *uint64, *uint64, *uint64, error) {
@@ -116,4 +185,7 @@ func (p *CachingProvider) GetGasPrices(ctx context.Context, numBlocks int) (*uin
 	return r.Slow, r.Normal, r.Fast, r.BaseFee, nil
 }
 
-var _ api.DataProvider = (*CachingProvider)(nil)
+var (
+	_ api.DataProvider             = (*CachingProvider)(nil)
+	_ api.ContractCacheInvalidator = (*CachingProvider)(nil)
+)

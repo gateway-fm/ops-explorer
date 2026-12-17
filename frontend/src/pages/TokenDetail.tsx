@@ -65,7 +65,7 @@ export default function TokenDetail() {
     select: (r) => r.total,
   });
 
-  const { data: contract, isLoading: contractLoading } = useQuery({
+  const { data: contract, isLoading: contractLoading, isError: contractFailed } = useQuery({
     queryKey: ['contract', address],
     queryFn: () => api.getContract(address!),
     enabled: !!address && activeTab === 'contract',
@@ -159,6 +159,7 @@ export default function TokenDetail() {
         {activeTab === 'contract' ? (
           <ContractView
             contract={contract}
+            contractFailed={contractFailed}
             creationInput={creationTx?.inputData}
             loading={contractLoading || creationTxLoading}
           />
@@ -574,10 +575,12 @@ function CardGridSkeleton({ count = 8 }: { count?: number }) {
 
 function ContractView({
   contract,
+  contractFailed,
   creationInput,
   loading,
 }: {
   contract: Contract | null | undefined;
+  contractFailed: boolean;
   creationInput: string | undefined;
   loading: boolean;
 }) {
@@ -585,7 +588,13 @@ function ContractView({
     return <TableSkeleton rows={3} />;
   }
   if (!contract) {
-    return <EmptyState>No contract metadata available for this address.</EmptyState>;
+    return (
+      <EmptyState>
+        {contractFailed
+          ? 'Contract details are unavailable right now. Try again later.'
+          : 'No contract metadata available for this address.'}
+      </EmptyState>
+    );
   }
 
   const items: { label: string; value: React.ReactNode }[] = [

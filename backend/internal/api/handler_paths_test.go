@@ -40,14 +40,15 @@ type hpStub struct {
 	txsPagTot int64
 	txsPagErr error
 
-	block     *types.Block
-	blockErr  error
-	indexErr  error
-	blockTxs  []types.Transaction
-	addrStats *types.AddressStats
-	tx        *types.Transaction
-	txErr     error
-	contract  *types.Contract
+	block       *types.Block
+	blockErr    error
+	indexErr    error
+	blockTxs    []types.Transaction
+	addrStats   *types.AddressStats
+	tx          *types.Transaction
+	txErr       error
+	contract    *types.Contract
+	contractErr error
 }
 
 type hpRestrictedTxStub struct{ DataProvider }
@@ -80,13 +81,13 @@ func (s *hpStub) GetTransaction(context.Context, string) (*types.Transaction, er
 	return s.tx, s.txErr
 }
 func (s *hpStub) GetContract(context.Context, string) (*types.Contract, error) {
-	return s.contract, nil
+	return s.contract, s.contractErr
 }
 func (s *hpStub) GetInternalTransactionsByBlock(context.Context, uint64) ([]types.InternalTransaction, error) {
 	return nil, nil // nil -> handler must coerce to []
 }
-func (s *hpStub) GetLogsByTransaction(context.Context, string) ([]types.Log, error) {
-	return nil, nil
+func (s *hpStub) GetLogsByTransactionPage(context.Context, string, string, int) ([]types.Log, string, error) {
+	return nil, "", nil
 }
 
 func hpChiReq(method, target string, params map[string]string) *http.Request {
@@ -376,7 +377,10 @@ func TestHandlers_NilSliceMarshalsAsEmptyArray(t *testing.T) {
 	t.Run("transaction-logs", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.handleGetTransactionLogs(w, hpChiReq(http.MethodGet, "/api/transactions/0xabc/logs", map[string]string{"hash": "0xabc"}))
-		assertJSONArrayNotNull(t, w)
+		// Paged in the PaginatedResponse envelope: data must be [], not null.
+		if body := strings.TrimSpace(w.Body.String()); w.Code != http.StatusOK || body != `{"data":[],"hasMore":false}` {
+			t.Fatalf("status %d, body %s; want 200 with an empty data array", w.Code, body)
+		}
 	})
 }
 
@@ -421,5 +425,30 @@ func TestHandleGetStats_ErrorStillSetsPrivacyEnabled(t *testing.T) {
 	}
 	if stats.TotalBlocks != 0 {
 		t.Errorf("TotalBlocks = %d, want 0 (minimal stats on error)", stats.TotalBlocks)
+	}
+}
+
+// A failed contract lookup is reported as {unknown: true}: the entry tells the
+// frontend the lookup was tried (so it must not retry it per row), and it does
+// not claim the address is an EOA.
+func TestLookupAddressInfo_ContractLookupErrorIsUnknown(t *testing.T) {
+	s := &Server{provider: &hpStub{contractErr: ErrVerificationUnavailable}}
+	got := s.lookupAddressInfo(context.Background(), []string{"0xAbC"})
+	if info, ok := got["0xabc"]; !ok || !info.Unknown || info.IsContract || info.Name != "" {
+		t.Errorf("got (%+v, %v), want an {unknown: true} entry for a failed lookup", info, ok)
+	}
+	body, _ := json.Marshal(got["0xabc"])
+	if string(body) != `{"isContract":false,"unknown":true}` {
+		t.Errorf("JSON = %s, want {\"isContract\":false,\"unknown\":true}", body)
+	}
+
+	s = &Server{provider: &hpStub{}}
+	got = s.lookupAddressInfo(context.Background(), []string{"0xAbC"})
+	if info, ok := got["0xabc"]; !ok || info.IsContract || info.Unknown {
+		t.Errorf("got (%+v, %v), want an EOA entry when the lookup finds nothing", info, ok)
+	}
+	body, _ = json.Marshal(got["0xabc"])
+	if string(body) != `{"isContract":false}` {
+		t.Errorf("EOA JSON = %s, want {\"isContract\":false}", body)
 	}
 }

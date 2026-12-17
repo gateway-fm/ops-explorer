@@ -8,7 +8,7 @@ import { useViewableAddresses } from './useAddressVisibility';
 import { renderWithProviders } from '../test/render';
 import { API, http, HttpResponse, server } from '../test/msw';
 
-const viewer = vi.hoisted(() => ({ authenticated: true, did: 'did:viewer', isActive: false, token: null as string | null }));
+const viewer = vi.hoisted(() => ({ authenticated: true, did: 'did:viewer', isActive: false, restoring: false, token: null as string | null }));
 vi.mock('../lib/auth', () => ({ useAuth: () => ({ isAuthenticated: viewer.authenticated, auth: { did: viewer.did } }) }));
 vi.mock('./useImpersonation', () => ({ useImpersonation: () => viewer, getImpersonationTokenHeader: () => viewer.token }));
 
@@ -101,6 +101,25 @@ describe('viewable address grant isolation', () => {
     expect(screen.queryByText('grant-did:viewer')).not.toBeInTheDocument();
     await screen.findByText('grant-did:other');
     await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(screen.getByTestId('grants')).toBeEmptyDOMElement();
+  });
+
+  it('treats an empty ?as= as no View-as and loads the viewer grants', async () => {
+    Object.assign(viewer, { authenticated: true, did: 'did:viewer', isActive: false, token: null });
+    const list = vi.fn(() => HttpResponse.json({ disclosed_addresses: [{ grant_id: 'grant-viewer' }] }));
+    server.use(http.get(`${API}/privacy/viewable-addresses`, list));
+    renderWithProviders(<Harness />, { initialEntries: ['/?as='] });
+    await screen.findByText('grant-viewer');
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not load the signed-in grants while a View-as URL is being restored', async () => {
+    Object.assign(viewer, { authenticated: true, did: 'did:viewer', isActive: false, restoring: true, token: null });
+    const list = vi.fn(() => HttpResponse.json({ disclosed_addresses: [{ grant_id: 'grant-admin' }] }));
+    server.use(http.get(`${API}/privacy/viewable-addresses`, list));
+    renderWithProviders(<Harness />, { initialEntries: ['/?as=restoring'] });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(list).not.toHaveBeenCalled();
     expect(screen.getByTestId('grants')).toBeEmptyDOMElement();
   });
 });

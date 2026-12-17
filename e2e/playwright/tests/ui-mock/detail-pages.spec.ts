@@ -42,24 +42,24 @@ test.describe('S7 Transaction', () => {
       routes: {
         transaction: { body: makeTx(1, { hash, txCategories: ['contract_call'], inputData: 'deadbeef' }) },
         'tx-transfers': {
-          body: [{
+          body: { hasMore: false, data: [{
             id: 1, txHash: hash, logIndex: 0, tokenAddress: '0x' + 'f'.repeat(40),
             from: '0x' + '1'.repeat(40), to: '0x' + '2'.repeat(40), value: '1000000000000000000',
             blockNumber: 1, transferType: 'transfer', tokenType: 'ERC20', isInternal: false,
-          }],
+          }] },
         },
         'tx-logs': {
-          body: [{
+          body: { hasMore: false, data: [{
             id: 1, txHash: hash, logIndex: 0, address: '0x' + '3'.repeat(40),
             topic0: '0x' + 'd'.repeat(64), topic1: null, topic2: null, topic3: null,
             data: '0x', blockNumber: 1,
-          }],
+          }] },
         },
         'tx-internal': {
-          body: [{
+          body: { hasMore: false, data: [{
             id: 1, txHash: hash, blockNumber: 1, traceAddress: '0', from: '0x' + '1'.repeat(40),
             to: '0x' + '2'.repeat(40), value: '0', callType: 'call',
-          }],
+          }] },
         },
       },
     });

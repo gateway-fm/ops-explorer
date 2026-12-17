@@ -14,16 +14,12 @@ export function useContractName(address: string | undefined | null) {
     queryKey: ['contractName', normalizedAddress],
     queryFn: async () => {
       if (!normalizedAddress) return null;
-      try {
-        const contract = await api.getContract(normalizedAddress);
-        // Cache the result
-        contractNameCache[normalizedAddress] = contract?.isVerified ? contract.contractName || null : null;
-        return contract;
-      } catch {
-        // Not a contract or error - cache as null
-        contractNameCache[normalizedAddress] = null;
-        return null;
-      }
+      // getContract resolves null for "no contract record" (404), which is a
+      // real answer and is cached. Any other failure rejects and is NOT
+      // cached: a transient error must not read as "no name" until reload.
+      const contract = await api.getContract(normalizedAddress);
+      contractNameCache[normalizedAddress] = contract?.isVerified ? contract.contractName || null : null;
+      return contract;
     },
     enabled: !!normalizedAddress && cachedName === undefined,
     staleTime: 5 * 60 * 1000, // 5 minutes

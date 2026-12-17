@@ -60,7 +60,7 @@ services:
       INDEXER_URL: ${INDEXER_URL:-chain-indexer:50051}
       ENABLE_GAS_PRICES: ${ENABLE_GAS_PRICES:-false}
     volumes:
-      - solc_binaries:/opt/solc
+      - solc_cache:/opt/solc
     depends_on:
       postgres:
         condition: service_healthy
@@ -90,6 +90,8 @@ services:
       PUBLIC_API_PORT: "8082"
       RATE_LIMIT: ${RATE_LIMIT:-100}
       RATE_LIMIT_WINDOW: ${RATE_LIMIT_WINDOW:-1m}
+      # Agent endpoints (/llm.md pages, /llms.txt, /mcp): on for local dev.
+      AGENT_ENDPOINTS: ${AGENT_ENDPOINTS:-true}
     depends_on:
       postgres:
         condition: service_healthy
@@ -121,4 +123,4 @@ services:
 volumes:
   postgres_dev_data:
   frontend_node_modules:
-  solc_binaries:
+  solc_cache:

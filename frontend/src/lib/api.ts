@@ -12,11 +12,10 @@ const API_BASE = getConfig('VITE_API_URL', '/api');
  * X-Impersonate-Token header. Carrying it in the URL would expose it to
  * server logs / proxy headers; the header is the only sanctioned channel.
  */
-function defaultHeaders(extra?: HeadersInit): HeadersInit {
+function defaultHeaders(extra?: HeadersInit, impersonationToken = getImpersonationTokenHeader()): HeadersInit {
   const headers: Record<string, string> = {};
-  const token = getImpersonationTokenHeader();
-  if (token) {
-    headers['X-Impersonate-Token'] = token;
+  if (impersonationToken) {
+    headers['X-Impersonate-Token'] = impersonationToken;
   }
   if (extra) {
     // Merge: explicit per-call headers win over our defaults.
@@ -139,28 +138,37 @@ export interface AbiFragment {
   payable?: boolean;
 }
 
+export type ChainStatField = 'totalBlocks' | 'totalTransactions' | 'totalAddresses' | 'totalTokens' | 'avgBlockTime';
+
 export interface ChainStats {
   totalBlocks: number;
   totalTransactions: number;
   totalAddresses: number;
+  totalTokens?: number;
   avgBlockTime: number;
   privacyEnabled?: boolean;
+  unavailable?: ChainStatField[];
 }
 
 export interface RowAddressInfo {
   isContract: boolean;
   name?: string;
+  // The server tried the lookup and it failed: isContract and name say
+  // nothing. Show the bare address and do not look it up again per row.
+  unknown?: boolean;
 }
 
 export interface PaginatedResponse<T> {
   data: T[];
   nextCursor?: string;
   hasMore: boolean;
+  // Set on a transaction's lists when the rest was pruned from the index.
+  historyPruned?: boolean;
   addressInfo?: Record<string, RowAddressInfo>;
 }
 
 export interface SearchSuggestion {
-  type: 'block' | 'transaction' | 'address';
+  type: 'block' | 'transaction' | 'address' | 'token';
   value: string;
   label: string;
 }
@@ -224,6 +232,60 @@ export interface InternalTransaction {
   error?: string;
   timestamp?: number;
   addressMetadata?: Record<string, VisibilityReason>;
+}
+
+// Transaction flow (GET /transactions/{hash}/flow): the transaction as ordered
+// plain-language steps, built by the backend from the indexer's stored data (notes
+// say when steps may be missing).
+export type FlowStepKind = 'call' | 'create' | 'value_transfer' | 'token_transfer' | 'event';
+
+export interface FlowParticipant {
+  address: string;
+  label: string;
+  kind: 'account' | 'contract' | 'token' | 'private';
+  verified?: boolean;
+}
+
+export interface FlowArg {
+  name: string;
+  type: string;
+  value: string;
+}
+
+export interface FlowStep {
+  index: number;
+  kind: FlowStepKind;
+  depth: number;
+  from: string;
+  to: string;
+  callType?: string;
+  readOnly?: boolean;
+  traceAddress?: string;
+  method?: string;
+  signature?: string;
+  decoded?: 'verified' | 'common';
+  args?: FlowArg[];
+  value?: string;
+  amount?: string;
+  token?: { address: string; symbol?: string; standard?: string; raw: string; amount?: string; tokenId?: string };
+  logIndex?: number;
+  error?: string;
+  rolledBack?: boolean;
+  repeat?: number;
+  text: string;
+}
+
+export interface TransactionFlow {
+  txHash: string;
+  status: 'success' | 'failed';
+  currency: string;
+  hasCallData: boolean;
+  participants: FlowParticipant[];
+  steps: FlowStep[];
+  totalSteps: number;
+  truncated: boolean;
+  summary: string;
+  notes?: string[];
 }
 
 export interface TxHistoryPoint {
@@ -469,11 +531,11 @@ export interface VersionInfo {
   buildTime: string;
 }
 
-async function fetchAPI<T>(endpoint: string, options?: RequestInit): Promise<T> {
+async function fetchAPI<T>(endpoint: string, options?: RequestInit, impersonationToken?: string | null): Promise<T> {
   const res = await fetch(`${API_BASE}${endpoint}`, {
     credentials: 'include',
     ...options,
-    headers: defaultHeaders(options?.headers),
+    headers: defaultHeaders(options?.headers, impersonationToken),
   });
 
   if (!res.ok) {
@@ -482,8 +544,42 @@ async function fetchAPI<T>(endpoint: string, options?: RequestInit): Promise<T> 
   return res.json();
 }
 
+// One page of a transaction's list. The endpoint answers in the shared
+// PaginatedResponse envelope (RD-1149); nextCursor is absent on the last page.
+export interface ListPage<T> {
+  items: T[];
+  nextCursor: string | null;
+  // The list ends because the indexer pruned the rest of its history.
+  historyPruned?: boolean;
+}
+
+async function fetchListPage<T>(endpoint: string, cursor?: string | null): Promise<ListPage<T>> {
+  const qs = cursor ? `?${new URLSearchParams({ cursor })}` : '';
+  const res = await fetch(`${API_BASE}${endpoint}${qs}`, {
+    credentials: 'include',
+    headers: defaultHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(`API error: ${res.status}`);
+  }
+  const page: PaginatedResponse<T> = await res.json();
+  return { items: page.data ?? [], nextCursor: page.nextCursor || null, historyPruned: page.historyPruned === true };
+}
+
 export const api = {
-  getStats: () => fetchAPI<ChainStats>('/stats'),
+  getStats: (impersonationToken?: string | null, signal?: AbortSignal) =>
+    fetchAPI<ChainStats>('/stats', { signal }, impersonationToken),
+  // The backend builds SSO login and privacy mode from the same
+  // PRIVACY_PROXY_URL, so the anonymous /auth/status `enabled` flag is the
+  // privacy flag without the cost of a /stats computation. Older backends
+  // omit `enabled`; only then fall back to /stats. A missing flag on both
+  // endpoints leaves the mode unknown.
+  getPrivacyEnabled: async () => {
+    const status = await fetchAPI<{ enabled?: boolean }>('/auth/status', { credentials: 'omit' }, null);
+    if (typeof status.enabled === 'boolean') return status.enabled;
+    const stats = await fetchAPI<ChainStats>('/stats', { credentials: 'omit' }, null);
+    return typeof stats.privacyEnabled === 'boolean' ? stats.privacyEnabled : null;
+  },
 
   // Build identity of the running backend, stamped via -ldflags. Surfaced in
   // the footer so you can tell which build is deployed.
@@ -506,10 +602,11 @@ export const api = {
     return fetchAPI<PaginatedResponse<Block>>(`/blocks?${params}`);
   },
 
-  getBlock: (number: number) =>
+  // number is a string so block numbers above 2^53 keep every digit.
+  getBlock: (number: string) =>
     fetchAPI<{ block: Block; transactions: Transaction[] }>(`/blocks/${number}`),
 
-  getBlockInternalTxs: (number: number) =>
+  getBlockInternalTxs: (number: string) =>
     fetchAPI<InternalTransaction[]>(`/blocks/${number}/internal`),
 
   getLatestBlock: () => fetchAPI<Block>('/blocks/latest'),
@@ -527,11 +624,17 @@ export const api = {
 
   getTransaction: (hash: string) => fetchAPI<Transaction>(`/transactions/${hash}`),
 
-  getTransactionTransfers: (hash: string) => fetchAPI<TokenTransfer[]>(`/transactions/${hash}/transfers`),
+  // One page of a transaction's token transfers, logs or internal calls.
+  getTransactionTransfers: (hash: string, cursor?: string | null) =>
+    fetchListPage<TokenTransfer>(`/transactions/${hash}/transfers`, cursor),
 
-  getTransactionLogs: (hash: string) => fetchAPI<Log[]>(`/transactions/${hash}/logs`),
+  getTransactionLogs: (hash: string, cursor?: string | null) =>
+    fetchListPage<Log>(`/transactions/${hash}/logs`, cursor),
 
-  getTransactionInternalTxs: (hash: string) => fetchAPI<InternalTransaction[]>(`/transactions/${hash}/internal`),
+  getTransactionInternalTxs: (hash: string, cursor?: string | null) =>
+    fetchListPage<InternalTransaction>(`/transactions/${hash}/internal`, cursor),
+
+  getTransactionFlow: (hash: string) => fetchAPI<TransactionFlow>(`/transactions/${hash}/flow`),
 
   getAddress: (address: string) => fetchAPI<AddressInfo>(`/addresses/${address}`),
 
@@ -544,7 +647,15 @@ export const api = {
     return fetchAPI<PaginatedResponse<Transaction>>(`/addresses/${address}/transactions?${params}`);
   },
 
-  getContract: (address: string) => fetchAPI<Contract>(`/addresses/${address}/contract`),
+  // Resolves null when the address has no contract record (404), e.g. a
+  // predeploy the indexer never saw created. Any other failure (such as an
+  // unreadable verification status) rejects, so callers can show "unknown"
+  // instead of "no record".
+  getContract: (address: string): Promise<Contract | null> =>
+    fetchAPI<Contract>(`/addresses/${address}/contract`).catch((e: unknown) => {
+      if (e instanceof Error && e.message === 'API error: 404') return null;
+      throw e;
+    }),
 
   // Returns a sol2uml class diagram (SVG markup) for a verified contract.
   getContractUML: async (address: string): Promise<string> => {
@@ -739,7 +850,7 @@ export const api = {
   // Auth endpoints
   auth: {
     status: () =>
-      fetchAPI<{ authenticated: boolean; did?: string; expires_at?: number }>('/auth/status'),
+      fetchAPI<{ enabled?: boolean; authenticated: boolean; did?: string; expires_at?: number }>('/auth/status'),
 
     logout: async () => {
       const res = await fetch(`${API_BASE}/auth/logout`, {

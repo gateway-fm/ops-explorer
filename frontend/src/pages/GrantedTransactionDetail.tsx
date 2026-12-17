@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { api } from '../lib/api';
 import { disclosureQueryOptions } from '../lib/disclosureQuery';
 import { useAuth } from '../lib/auth';
@@ -12,9 +12,8 @@ import { redirectToLogin } from '../lib/login';
 export function GrantedTransactionDetail() {
   const { grantId, addressId, hash } = useParams<{ grantId: string; addressId: string; hash: string }>();
   const { isAuthenticated, isLoading: authLoading, auth } = useAuth();
-  const { isActive } = useImpersonation();
-  const [searchParams] = useSearchParams();
-  const viewingAs = isActive || searchParams.has('as');
+  const { isActive, restoring } = useImpersonation();
+  const viewingAs = isActive || restoring;
   const grantPath = `/grant/${encodeURIComponent(grantId ?? '')}/${encodeURIComponent(addressId ?? '')}`;
   const enabled = !authLoading && isAuthenticated && !viewingAs && !!grantId && !!addressId && !!hash;
   const { data, fetchStatus, isPending, error } = useQuery({

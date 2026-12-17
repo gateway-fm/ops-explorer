@@ -20,6 +20,8 @@ interface AddressLinkProps {
 export function AddressLink({ address, chars = 6, full = false, className = '', label, showLabel = true, visibility, reason, info }: AddressLinkProps) {
   // Hook must be called unconditionally before any early returns
   const isPrivatePlaceholder = address === '[PRIVATE]' || address.startsWith('[PRIVATE');
+  // Any server row info, including {unknown: true} after a failed lookup,
+  // means the server already tried: never repeat that lookup per link.
   const shouldFetch = showLabel && !label && !info && !isPrivatePlaceholder && !(visibility && !visibility.visible) && !(visibility?.level === 'pseudonymous' && visibility.pseudonym);
   const fetchedName = useContractName(shouldFetch ? address : null);
   const displayLabel = label || info?.name || fetchedName;

@@ -4,18 +4,23 @@ package indexerclient
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	indexerv1 "explorer/gen/go/chain_indexer/v1"
 	"explorer/internal/api"
+	"explorer/internal/types"
 )
 
 // Contract tests for Provider handlers. These spin up an in-process gRPC
@@ -37,6 +42,7 @@ type fakeIndexer struct {
 	getBlock         func(*indexerv1.GetBlockRequest) (*indexerv1.Block, error)
 	getLatest        func() (*indexerv1.LatestBlockNumber, error)
 	getTransaction   func(*indexerv1.GetTransactionRequest) (*indexerv1.Transaction, error)
+	txHeader         metadata.MD // response header GetTransaction sends, if any
 	getAddress       func(*indexerv1.GetAddressRequest) (*indexerv1.Address, error)
 	getChainStats    func() (*indexerv1.ChainStats, error)
 	getSyncStatus    func() (*indexerv1.SyncStatus, error)
@@ -65,6 +71,11 @@ func (f *fakeIndexer) GetLatestBlockNumber(ctx context.Context, _ *indexerv1.Emp
 	return f.getLatest()
 }
 func (f *fakeIndexer) GetTransaction(ctx context.Context, req *indexerv1.GetTransactionRequest) (*indexerv1.Transaction, error) {
+	if f.txHeader != nil {
+		if err := grpc.SetHeader(ctx, f.txHeader); err != nil {
+			return nil, err
+		}
+	}
 	return f.getTransaction(req)
 }
 func (f *fakeIndexer) GetAddress(ctx context.Context, req *indexerv1.GetAddressRequest) (*indexerv1.Address, error) {
@@ -231,6 +242,40 @@ func TestProvider_GetTransaction(t *testing.T) {
 	}
 }
 
+// The indexer marks a transaction it answered from the node (its block is pruned) with
+// the x-indexer-source header; the provider carries that onto the transaction.
+func TestProvider_GetTransactionServedFromNode(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		header metadata.MD
+		want   bool
+	}{
+		{"no header", nil, false},
+		{"from the node", metadata.Pairs("x-indexer-source", "node"), true},
+		{"other source", metadata.Pairs("x-indexer-source", "db"), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := setupProvider(t, &fakeIndexer{
+				txHeader: c.header,
+				getTransaction: func(*indexerv1.GetTransactionRequest) (*indexerv1.Transaction, error) {
+					return &indexerv1.Transaction{Hash: "0xtx", BlockNumber: 5}, nil
+				},
+			})
+			tx, err := p.GetTransaction(context.Background(), "0xtx")
+			if err != nil || tx == nil {
+				t.Fatalf("tx %+v err %v", tx, err)
+			}
+			if tx.ServedFromNode != c.want {
+				t.Errorf("GetTransaction ServedFromNode = %v, want %v", tx.ServedFromNode, c.want)
+			}
+			tx, err = p.GetTransactionWithCategories(context.Background(), "0xtx")
+			if err != nil || tx == nil || tx.ServedFromNode != c.want {
+				t.Errorf("GetTransactionWithCategories: tx %+v err %v, want ServedFromNode %v", tx, err, c.want)
+			}
+		})
+	}
+}
+
 func TestProvider_GetAddressStats(t *testing.T) {
 	p := setupProvider(t, &fakeIndexer{
 		getAddress: func(req *indexerv1.GetAddressRequest) (*indexerv1.Address, error) {
@@ -353,7 +398,7 @@ func TestProvider_GetLogsByTransaction(t *testing.T) {
 			}, nil
 		},
 	})
-	logs, err := p.GetLogsByTransaction(context.Background(), "0xtx")
+	logs, err := p.GetAllLogsByTransaction(context.Background(), "0xtx")
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -405,6 +450,62 @@ func TestProvider_GetContract(t *testing.T) {
 	if c.IsVerified {
 		t.Error("IsVerified should default to false on chain-indexer response")
 	}
+}
+
+func TestWithVerification(t *testing.T) {
+	name := "Token"
+	verified := &types.Contract{IsVerified: true, ContractName: &name}
+
+	t.Run("read error is returned, not reported as unverified", func(t *testing.T) {
+		readErr := errors.New("dial tcp db-host:5432: connection refused")
+		c, err := withVerification("0xc", &types.Contract{Address: "0xc"}, nil, readErr)
+		if !errors.Is(err, api.ErrVerificationUnavailable) {
+			t.Fatalf("err = %v, want api.ErrVerificationUnavailable", err)
+		}
+		// The store error can name the database host; it must not reach clients.
+		if strings.Contains(err.Error(), "db-host") {
+			t.Errorf("err %q leaks the store error", err)
+		}
+		if c != nil {
+			t.Errorf("contract = %+v, want nil on error", c)
+		}
+	})
+	t.Run("a cancelled or timed-out read is a context error, not unavailable", func(t *testing.T) {
+		for _, ctxErr := range []error{context.Canceled, context.DeadlineExceeded} {
+			readErr := fmt.Errorf("failed to connect to `host=db-host user=app`: %w", ctxErr)
+			c, err := withVerification("0xc", &types.Contract{Address: "0xc"}, nil, readErr)
+			if err != ctxErr {
+				t.Errorf("err = %v, want the bare %v", err, ctxErr)
+			}
+			if errors.Is(err, api.ErrVerificationUnavailable) {
+				t.Errorf("err = %v must not be ErrVerificationUnavailable", err)
+			}
+			if c != nil {
+				t.Errorf("contract = %+v, want nil on error", c)
+			}
+		}
+	})
+	t.Run("no verification store means unverified, no error", func(t *testing.T) {
+		c, err := withVerification("0xc", &types.Contract{Address: "0xc"}, nil, api.ErrChainDataNotAvailable)
+		if err != nil || c == nil || c.IsVerified {
+			t.Errorf("got (%+v, %v), want unverified contract and no error", c, err)
+		}
+	})
+	t.Run("no verification row means unverified", func(t *testing.T) {
+		c, err := withVerification("0xc", &types.Contract{Address: "0xc"}, nil, nil)
+		if err != nil || c == nil || c.IsVerified {
+			t.Errorf("got (%+v, %v), want unverified contract and no error", c, err)
+		}
+	})
+	t.Run("verification row is merged", func(t *testing.T) {
+		c, err := withVerification("0xc", &types.Contract{Address: "0xc", Creator: "0xdeployer"}, verified, nil)
+		if err != nil || c == nil || !c.IsVerified || c.ContractName == nil || *c.ContractName != name {
+			t.Fatalf("got (%+v, %v), want merged verified contract", c, err)
+		}
+		if c.Creator != "0xdeployer" {
+			t.Errorf("chain facts lost: Creator = %q", c.Creator)
+		}
+	})
 }
 
 func TestProvider_Search(t *testing.T) {

@@ -23,13 +23,20 @@ package indexerclient
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	indexerv1 "explorer/gen/go/chain_indexer/v1"
+	"explorer/internal/api"
 	"explorer/internal/types"
+	"explorer/pkg/log"
 )
 
 // isUnavailable returns true if err is a gRPC Unavailable — used to
@@ -113,12 +120,173 @@ func (p *Provider) GetTransactionsPaginatedWithCategories(ctx context.Context, p
 
 // ----- Logs -----
 
-func (p *Provider) GetLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error) {
-	resp, err := p.client.ListLogs(ctx, &indexerv1.ListLogsRequest{ByTxHash: txHash})
-	if err != nil {
-		return nil, err
+// A transaction's logs, token transfers and internal calls are read either one page
+// at a time (the *Page reads behind the JSON list endpoints) or whole (the GetAll*
+// reads behind Flow and the Markdown page), up to maxTxScopedRows rows. Past that a
+// transaction is shown in part. Released indexers answer a by_tx_hash read with the
+// whole list in one response; indexers that page it are followed by their cursor.
+const (
+	txScopedPageSize = 100 // the indexer's usual page cap; it clamps larger requests
+	maxTxScopedRows  = types.MaxTxScopedRows
+)
+
+// historyPrunedReason is the ErrorInfo reason the indexer puts on the
+// OutOfRange status it returns when a read reaches pruned history.
+const historyPrunedReason = "HISTORY_PRUNED"
+
+// errorInfoName is google.rpc.ErrorInfo's full name, as it appears at the end
+// of a status detail's type URL.
+var errorInfoName = string(proto.MessageName(&errdetails.ErrorInfo{}))
+
+// asHistoryPruned turns the indexer's OutOfRange / HISTORY_PRUNED status into
+// an error wrapping types.ErrHistoryPruned, and returns any other error as is.
+// An OutOfRange without an ErrorInfo also counts: the indexer sends it bare
+// when it cannot attach the details. An OutOfRange whose ErrorInfo names any
+// other reason, or cannot be read, is not pruned history.
+//
+// The ErrorInfo is decoded from the detail's raw bytes into
+// *errdetails.ErrorInfo, not through st.Details(): that resolves each detail
+// in the global type registry, and a binary that never links errdetails gets
+// an error value back for every ErrorInfo, whose reason then cannot be read.
+func asHistoryPruned(err error) error {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.OutOfRange {
+		return err
 	}
-	return mapLogs(resp.GetLogs()), nil
+	for _, d := range st.Proto().GetDetails() {
+		name := d.GetTypeUrl()
+		if i := strings.LastIndexByte(name, '/'); i >= 0 {
+			name = name[i+1:]
+		}
+		if name != errorInfoName {
+			continue
+		}
+		var info errdetails.ErrorInfo
+		if perr := proto.Unmarshal(d.GetValue(), &info); perr != nil || info.GetReason() != historyPrunedReason {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: %s", types.ErrHistoryPruned, st.Message())
+}
+
+// collectTxScoped reads pages until the cursor ends or maxTxScopedRows rows are read.
+// When the indexer has pruned the rest of the list (its last cursor, or an empty
+// page, answers HISTORY_PRUNED), it returns the rows read so far together with an
+// error wrapping types.ErrHistoryPruned.
+func collectTxScoped[T any](fetch func(page *indexerv1.PageRequest) ([]T, string, error)) ([]T, error) {
+	var out []T
+	cursor := ""
+	for {
+		rows, next, err := fetch(&indexerv1.PageRequest{PageSize: txScopedPageSize, Cursor: cursor})
+		if err != nil {
+			if err = asHistoryPruned(err); errors.Is(err, types.ErrHistoryPruned) {
+				if len(out) > maxTxScopedRows {
+					out = out[:maxTxScopedRows]
+				}
+				return out, err
+			}
+			return nil, err
+		}
+		out = append(out, rows...)
+		if next == "" || next == cursor || len(rows) == 0 || len(out) >= maxTxScopedRows {
+			break
+		}
+		cursor = next
+	}
+	if len(out) > maxTxScopedRows {
+		out = out[:maxTxScopedRows]
+	}
+	return out, nil
+}
+
+// offsetCursorPrefix marks a cursor this client issued: an offset into a list the
+// indexer returned whole. Released indexers answer a by_tx_hash read with the
+// transaction's whole list and ignore the page; indexers that page it return
+// at most PageSize rows and their own cursor, which passes through unchanged.
+const offsetCursorPrefix = "offset:"
+
+// txScopedPageRead reads one page of a transaction's list from either kind of
+// indexer. A cursor that does not advance ends the feed, as in collectTxScoped.
+// A read that reaches pruned history returns no rows, no next cursor and an
+// error wrapping types.ErrHistoryPruned.
+func txScopedPageRead[T any](cursor string, limit int, fetch func(page *indexerv1.PageRequest) ([]T, string, error)) ([]T, string, error) {
+	rows, next, err := txScopedPageReadRaw(cursor, limit, fetch)
+	if err != nil {
+		return nil, "", asHistoryPruned(err)
+	}
+	return rows, next, nil
+}
+
+func txScopedPageReadRaw[T any](cursor string, limit int, fetch func(page *indexerv1.PageRequest) ([]T, string, error)) ([]T, string, error) {
+	if offset, ok := strings.CutPrefix(cursor, offsetCursorPrefix); ok {
+		if offset == "" {
+			return nil, "", api.ErrBadCursor
+		}
+		rows, next, err := fetch(&indexerv1.PageRequest{})
+		if err != nil {
+			return nil, "", err
+		}
+		if next != "" {
+			// The indexer pages these reads now: an offset into its whole list
+			// no longer means anything.
+			return nil, "", api.ErrBadCursor
+		}
+		return pageWhole(rows, offset, limit)
+	}
+	rows, next, err := fetch(&indexerv1.PageRequest{PageSize: int32(limit), Cursor: cursor})
+	if err != nil {
+		return nil, "", err
+	}
+	if len(rows) > limit {
+		if cursor != "" {
+			// An indexer that ignores the page did not issue this cursor.
+			return nil, "", api.ErrBadCursor
+		}
+		return pageWhole(rows, "", limit)
+	}
+	if next == cursor {
+		next = ""
+	}
+	return rows, next, nil
+}
+
+func pageWhole[T any](rows []T, offset string, limit int) ([]T, string, error) {
+	page, next, err := api.PageLocally(rows, offset, limit)
+	if err != nil || next == "" {
+		return page, "", err
+	}
+	return page, offsetCursorPrefix + next, nil
+}
+
+func (p *Provider) GetLogsByTransactionPage(ctx context.Context, txHash, cursor string, limit int) ([]types.Log, string, error) {
+	return txScopedPageRead(cursor, limit, func(page *indexerv1.PageRequest) ([]types.Log, string, error) {
+		resp, err := p.client.ListLogs(ctx, &indexerv1.ListLogsRequest{ByTxHash: txHash, Page: page})
+		return mapLogs(resp.GetLogs()), resp.GetPage().GetNextCursor(), err
+	})
+}
+
+func (p *Provider) GetTransfersByTransactionPage(ctx context.Context, txHash, cursor string, limit int) ([]types.TokenTransfer, string, error) {
+	return txScopedPageRead(cursor, limit, func(page *indexerv1.PageRequest) ([]types.TokenTransfer, string, error) {
+		resp, err := p.client.ListTokenTransfers(ctx, &indexerv1.ListTokenTransfersRequest{ByTxHash: txHash, Page: page})
+		return mapTokenTransfers(resp.GetTransfers()), resp.GetPage().GetNextCursor(), err
+	})
+}
+
+func (p *Provider) GetInternalTransactionsByTxPage(ctx context.Context, txHash, cursor string, limit int) ([]types.InternalTransaction, string, error) {
+	return txScopedPageRead(cursor, limit, func(page *indexerv1.PageRequest) ([]types.InternalTransaction, string, error) {
+		resp, err := p.client.ListInternalTransactions(ctx, &indexerv1.ListInternalTransactionsRequest{ByTxHash: txHash, Page: page})
+		return mapInternalTxs(resp.GetInternalTransactions()), resp.GetPage().GetNextCursor(), err
+	})
+}
+
+func (p *Provider) GetAllLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error) {
+	return collectTxScoped(func(page *indexerv1.PageRequest) ([]types.Log, string, error) {
+		resp, err := p.client.ListLogs(ctx, &indexerv1.ListLogsRequest{ByTxHash: txHash, Page: page})
+		if err != nil {
+			return nil, "", err
+		}
+		return mapLogs(resp.GetLogs()), resp.GetPage().GetNextCursor(), nil
+	})
 }
 
 func (p *Provider) GetLogsByAddress(ctx context.Context, address string, limit int, offset int) ([]types.Log, int64, error) {
@@ -167,12 +335,14 @@ func (p *Provider) GetLogs(ctx context.Context, address *string, topic0 *string,
 
 // ----- Token transfers -----
 
-func (p *Provider) GetTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error) {
-	resp, err := p.client.ListTokenTransfers(ctx, &indexerv1.ListTokenTransfersRequest{ByTxHash: txHash})
-	if err != nil {
-		return nil, err
-	}
-	return mapTokenTransfers(resp.GetTransfers()), nil
+func (p *Provider) GetAllTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error) {
+	return collectTxScoped(func(page *indexerv1.PageRequest) ([]types.TokenTransfer, string, error) {
+		resp, err := p.client.ListTokenTransfers(ctx, &indexerv1.ListTokenTransfersRequest{ByTxHash: txHash, Page: page})
+		if err != nil {
+			return nil, "", err
+		}
+		return mapTokenTransfers(resp.GetTransfers()), resp.GetPage().GetNextCursor(), nil
+	})
 }
 
 func (p *Provider) GetTransfersByAddress(ctx context.Context, address string, limit int, cursor string, beforeBlock *uint64) ([]types.TokenTransfer, string, error) {
@@ -231,14 +401,14 @@ func (p *Provider) GetAllTransfers(ctx context.Context, tokenType string, limit 
 
 // ----- Internal transactions -----
 
-func (p *Provider) GetInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error) {
-	resp, err := p.client.ListInternalTransactions(ctx, &indexerv1.ListInternalTransactionsRequest{
-		ByTxHash: txHash,
+func (p *Provider) GetAllInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error) {
+	return collectTxScoped(func(page *indexerv1.PageRequest) ([]types.InternalTransaction, string, error) {
+		resp, err := p.client.ListInternalTransactions(ctx, &indexerv1.ListInternalTransactionsRequest{ByTxHash: txHash, Page: page})
+		if err != nil {
+			return nil, "", err
+		}
+		return mapInternalTxs(resp.GetInternalTransactions()), resp.GetPage().GetNextCursor(), nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return mapInternalTxs(resp.GetInternalTransactions()), nil
 }
 
 func (p *Provider) GetInternalTransactionsByAddress(ctx context.Context, address string, limit int, offset int) ([]types.InternalTransaction, int64, error) {
@@ -351,10 +521,35 @@ func (p *Provider) GetContract(ctx context.Context, address string) (*types.Cont
 		}
 		return nil, err
 	}
-	contract := mapContract(resp)
-
 	verification, vErr := p.DirectDBProvider.GetContract(ctx, address)
-	if vErr == nil && verification != nil && verification.IsVerified {
+	return withVerification(address, mapContract(resp), verification, vErr)
+}
+
+// withVerification merges the verification-store lookup into the chain-facts
+// contract. A failed read returns api.ErrVerificationUnavailable: reporting the
+// contract as unverified would show "Verified: No" for a contract that may be
+// verified. The store error itself is only logged (it can name the database
+// host and user). ErrChainDataNotAvailable means no store is configured, so
+// there is nothing to merge and the contract is truthfully unverified here.
+// A cancelled or timed-out request is not a store failure: it comes back as
+// the bare context error, not "verification unavailable" and not a warning.
+// The bare sentinel is returned rather than vErr, which can carry the database
+// host and user.
+func withVerification(address string, contract, verification *types.Contract, vErr error) (*types.Contract, error) {
+	if vErr != nil {
+		if errors.Is(vErr, api.ErrChainDataNotAvailable) {
+			return contract, nil
+		}
+		if errors.Is(vErr, context.Canceled) {
+			return nil, context.Canceled
+		}
+		if errors.Is(vErr, context.DeadlineExceeded) {
+			return nil, context.DeadlineExceeded
+		}
+		log.Warn("contract verification read failed", "address", address, "error", vErr)
+		return nil, api.ErrVerificationUnavailable
+	}
+	if verification != nil && verification.IsVerified {
 		mergeVerification(contract, verification)
 	}
 	return contract, nil
