@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"explorer/internal/auth"
 	"explorer/internal/privacy"
 
 	"github.com/go-chi/chi/v5"
@@ -115,22 +116,22 @@ func TestCSRF_ImpersonationRestoreGetNeverBlocked(t *testing.T) {
 }
 
 // A-1: integration — a foreign-Origin POST to a wired state-changing route
-// (/api/eth/link/verify) is rejected with 403 before reaching the handler.
-func TestCSRF_EthPostForeignOriginBlocked(t *testing.T) {
+// (/api/auth/logout) is rejected with 403 before reaching the handler.
+func TestCSRF_LogoutForeignOriginBlocked(t *testing.T) {
 	s := &Server{
-		router:        chi.NewRouter(),
-		privacyClient: privacy.NewClient("https://proxy.invalid"),
-		cfg:           &ServerConfig{CORSAllowedOrigins: []string{"https://app.example.com"}},
+		router:    chi.NewRouter(),
+		ssoClient: auth.NewSSOClient("https://proxy.invalid", "", "explorer", "", "https://app.example.com/api/auth/callback"),
+		cfg:       &ServerConfig{CORSAllowedOrigins: []string{"https://app.example.com"}},
 	}
 	s.setupRoutes()
 
-	r := httptest.NewRequest(http.MethodPost, "/api/eth/link/verify", nil)
+	r := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
 	r.Header.Set("Origin", "https://evil.example.com")
 	r.AddCookie(&http.Cookie{Name: AuthCookieName, Value: makeTestJWTForCSRF()})
 	w := httptest.NewRecorder()
 	s.router.ServeHTTP(w, r)
 	if w.Code != http.StatusForbidden {
-		t.Errorf("foreign-Origin POST to /api/eth/link/verify: got %d, want 403", w.Code)
+		t.Errorf("foreign-Origin POST to /api/auth/logout: got %d, want 403", w.Code)
 	}
 }
 

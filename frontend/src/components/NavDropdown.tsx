@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronDown, Boxes, ArrowLeftRight, Users, ShieldCheck, Coins, ArrowRightLeft, Fuel, Info, Settings, Sun, Moon, LogIn, Shield, LogOut, Copy, Check } from 'lucide-react';
+import { ChevronDown, Boxes, ArrowLeftRight, Users, ShieldCheck, Coins, ArrowRightLeft, Fuel, Info, Settings, Sun, Moon, LogIn, Shield, LogOut, Copy, Check, Wallet } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { redirectToLogin } from '../lib/login';
 import { usePrivacyEnabled } from '../hooks/usePrivacyEnabled';
@@ -224,6 +224,16 @@ function AuthButton() {
               <Shield className="w-4 h-4 text-neutral-500" />
               <span className="text-sm text-neutral-700">Auditor</span>
             </Link>
+            {auth.walletManagementUrl && (
+              <a
+                href={auth.walletManagementUrl}
+                onClick={() => setShowMenu(false)}
+                className="flex items-center gap-3 px-4 py-3 hover:bg-primary-50 dark:hover:bg-primary-900/20 transition-colors"
+              >
+                <Wallet className="w-4 h-4 text-neutral-500" />
+                <span className="text-sm text-neutral-700">Manage wallets in OPS</span>
+              </a>
+            )}
             <button
               onClick={() => { logout(); setShowMenu(false); }}
               className="w-full flex items-center gap-3 px-4 py-3 hover:bg-primary-50 dark:hover:bg-primary-900/20 transition-colors"

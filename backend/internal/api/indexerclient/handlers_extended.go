@@ -82,7 +82,8 @@ func (p *Provider) GetTransactionsByAddress(ctx context.Context, address string,
 	}
 	resp, err := p.client.ListTransactions(ctx, req)
 	if err != nil {
-		return nil, "", err
+		// A cursor at the indexer's pruning line answers HISTORY_PRUNED.
+		return nil, "", asHistoryPruned(err)
 	}
 	return mapTransactions(resp.GetTransactions()), resp.GetPage().GetNextCursor(), nil
 }
@@ -357,7 +358,8 @@ func (p *Provider) GetTransfersByAddress(ctx context.Context, address string, li
 	}
 	resp, err := p.client.ListTokenTransfers(ctx, req)
 	if err != nil {
-		return nil, "", err
+		// A cursor at the indexer's pruning line answers HISTORY_PRUNED.
+		return nil, "", asHistoryPruned(err)
 	}
 	return mapTokenTransfers(resp.GetTransfers()), resp.GetPage().GetNextCursor(), nil
 }
@@ -431,7 +433,7 @@ func (p *Provider) GetInternalTransactionsByBlock(ctx context.Context, blockNumb
 		},
 	})
 	if err != nil {
-		return nil, err
+		return nil, asHistoryPruned(err)
 	}
 	return mapInternalTxs(resp.GetInternalTransactions()), nil
 }

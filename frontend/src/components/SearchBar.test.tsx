@@ -112,10 +112,12 @@ describe('SearchBar classification + navigation', () => {
     renderBar();
     const input = screen.getByTestId('search-input');
     await user.type(input, 'Tick');
-    await waitFor(() => expect(api.searchSuggestions).toHaveBeenCalledWith('Tick'));
+    await waitFor(() => expect(api.searchSuggestions).toHaveBeenCalledWith('Tick', expect.any(AbortSignal)));
+    const oldSignal = vi.mocked(api.searchSuggestions).mock.lastCall?.[1];
     await user.clear(input);
     await user.paste(addr);
-    await waitFor(() => expect(api.searchSuggestions).toHaveBeenCalledWith(addr));
+    await waitFor(() => expect(api.searchSuggestions).toHaveBeenCalledWith(addr, expect.any(AbortSignal)));
+    expect(oldSignal?.aborted).toBe(true);
     await act(async () => slow.resolve({ query: 'Tick', suggestions: [{ type: 'token', value: '0x' + 'e'.repeat(40), label: 'STALE' }] }));
     const items = await screen.findAllByTestId('search-suggestion');
     expect(items).toHaveLength(1);
@@ -137,10 +139,10 @@ describe('SearchBar classification + navigation', () => {
     const input = screen.getByTestId('search-input');
     await user.click(input);
     await user.paste(a);
-    await waitFor(() => expect(api.searchSuggestions).toHaveBeenCalledWith(a));
+    await waitFor(() => expect(api.searchSuggestions).toHaveBeenCalledWith(a, expect.any(AbortSignal)));
     await user.clear(input);
     await user.paste(b);
-    await waitFor(() => expect(api.searchSuggestions).toHaveBeenCalledWith(b));
+    await waitFor(() => expect(api.searchSuggestions).toHaveBeenCalledWith(b, expect.any(AbortSignal)));
     await act(async () => rejectSlow(new Error('deadline exceeded')));
     const items = await screen.findAllByTestId('search-suggestion');
     expect(items).toHaveLength(1);

@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -100,7 +99,6 @@ func TestPrivacyHandlers_NoPIIInLogs(t *testing.T) {
 
 	const (
 		did     = "did:privado:test-viewer-123"
-		addr    = "0x52908400098527886E0F7030069857D2E4169EE7"
 		grantID = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
 		addrID  = "9b7e4f5a-1c2d-4e3f-8a9b-0c1d2e3f4a5b"
 	)
@@ -142,25 +140,7 @@ func TestPrivacyHandlers_NoPIIInLogs(t *testing.T) {
 		s.handleGetGrantActivityLogs(httptest.NewRecorder(), r)
 	}
 
-	// 5. handleVerifyLink -> log.Warn (address)
-	{
-		body := strings.NewReader(`{"nonce":"n","address":"` + addr + `","signature":"0xsig"}`)
-		r := httptest.NewRequest(http.MethodPost, "/api/eth/link/verify", body)
-		r.AddCookie(&http.Cookie{Name: AuthCookieName, Value: makeJWTForDID(did)})
-		r = r.WithContext(context.WithValue(r.Context(), rpc.ContextKeyAuthToken, "tok"))
-		s.handleVerifyLink(httptest.NewRecorder(), r)
-	}
-
-	// 6. handleUnlinkAddress -> log.Warn (address)
-	{
-		r := httptest.NewRequest(http.MethodDelete, "/api/eth/addresses/"+addr, nil)
-		r.AddCookie(&http.Cookie{Name: AuthCookieName, Value: makeJWTForDID(did)})
-		r = r.WithContext(context.WithValue(r.Context(), rpc.ContextKeyAuthToken, "tok"))
-		r = withChiURLParams(r, map[string]string{"address": addr})
-		s.handleUnlinkAddress(httptest.NewRecorder(), r)
-	}
-
-	// 7. impersonationMiddleware caller/admin mismatch -> log.Warn (caller, admin)
+	// 5. impersonationMiddleware caller/admin mismatch -> log.Warn (caller, admin)
 	{
 		store := NewMemoryImpersonationStoreNoGC()
 		tok, _, err := store.Mint(context.Background(), ImpersonationSession{
