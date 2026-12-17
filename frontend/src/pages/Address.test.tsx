@@ -20,9 +20,11 @@ const mockGetAddress = vi.fn();
 const mockGetBalances = vi.fn();
 const mockGetContract = vi.fn<(addr: string) => Promise<unknown>>(() => Promise.resolve(null));
 const mockUseTokenMap = vi.fn<(addresses: string[]) => Record<string, unknown>>(() => ({}));
+const emptyPage = () => Promise.resolve({ data: [], hasMore: false } as Record<string, unknown>);
+const mockGetAddressTxs = vi.fn(emptyPage);
+const mockGetAddressTransfers = vi.fn(emptyPage);
 
 vi.mock('../lib/api', () => {
-  const empty = () => Promise.resolve({ data: [], hasMore: false });
   return {
     api: {
       getAddress: (addr: string) => mockGetAddress(addr),
@@ -30,8 +32,8 @@ vi.mock('../lib/api', () => {
       getContractUML: () => Promise.resolve(null),
       getAddressTokenBalances: () => mockGetBalances(),
       getToken: () => Promise.resolve(null),
-      getAddressTransactions: empty,
-      getAddressTransfers: empty,
+      getAddressTransactions: () => mockGetAddressTxs(),
+      getAddressTransfers: () => mockGetAddressTransfers(),
       getAddressInternalTxs: () => Promise.resolve({ data: [], total: 0, page: 1, pageSize: 25, totalPages: 1 }),
       getAddressLogs: () => Promise.resolve({ data: [], total: 0, page: 1, pageSize: 25, totalPages: 1 }),
     },
@@ -259,5 +261,41 @@ describe('Address page — contract source', () => {
     await waitFor(() => expect(screen.getByText('Beta.sol', { selector: 'span[title]' })).toBeInTheDocument());
     expect(screen.getByTestId('source-full')).not.toHaveAttribute('aria-current');
     expect(screen.getAllByTestId('source-file')[0]).toHaveAttribute('aria-current', 'true');
+  });
+});
+
+// RD-1718: an address list that reaches history the indexer has pruned ends
+// there (no rows, historyPruned). The panel says so instead of claiming the
+// address has no transactions or transfers.
+describe('Address page — lists that end at pruned history', () => {
+  const addr = '0x407d73d8a49eeb85d32cf465507dd71d507100c1';
+  beforeEach(() => {
+    mockGetAddress.mockReset().mockResolvedValue({
+      address: addr, balance: '0', txCount: 9, isContract: false, tokenTransferCount: 4, internalTxCount: 0,
+    });
+    mockGetBalances.mockReset().mockResolvedValue([]);
+    const pruned = () => Promise.resolve({ data: [], hasMore: false, historyPruned: true } as Record<string, unknown>);
+    mockGetAddressTxs.mockReset().mockImplementation(pruned);
+    mockGetAddressTransfers.mockReset().mockImplementation(pruned);
+  });
+  afterEach(() => {
+    mockGetAddressTxs.mockReset().mockImplementation(emptyPage);
+    mockGetAddressTransfers.mockReset().mockImplementation(emptyPage);
+  });
+
+  it('says older transactions are pruned instead of "no direct transactions"', async () => {
+    renderAt(addr);
+    await waitFor(() => expect(screen.getByTestId('address-overview')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('tab-transactions'));
+    expect(await screen.findByTestId('address-list-pruned')).toHaveTextContent(/no longer kept in the explorer's index/i);
+    expect(screen.queryByText(/This address has no direct transactions/)).not.toBeInTheDocument();
+  });
+
+  it('says older token transfers are pruned instead of "no token transfers"', async () => {
+    renderAt(addr);
+    await waitFor(() => expect(screen.getByTestId('address-overview')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('tab-transfers'));
+    expect(await screen.findByTestId('address-list-pruned')).toHaveTextContent(/no longer kept in the explorer's index/i);
+    expect(screen.queryByText(/No token transfers involving this address/)).not.toBeInTheDocument();
   });
 });

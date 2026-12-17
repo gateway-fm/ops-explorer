@@ -14,6 +14,7 @@ import (
 	"explorer/internal/version"
 
 	"explorer/pkg/eth/common"
+	"explorer/pkg/log"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -30,6 +31,24 @@ func writeError(w http.ResponseWriter, msg string, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+// writeReadError answers a failed provider read with api.ReadErrorAnswer: a
+// fixed message, never the source's error text. A 500's cause is logged.
+func writeReadError(w http.ResponseWriter, err error, what string) {
+	code, msg := api.ReadErrorAnswer(err, what)
+	if code == http.StatusInternalServerError {
+		log.Warn("public api read failed", "what", what, "error", api.LogSafeError(err))
+	}
+	writeError(w, msg, code)
+}
+
+// prunedPage is a list that ended at history the indexer has pruned: no rows,
+// no next page, and historyPruned set, as a transaction's lists answer.
+func prunedPage[T any]() types.PaginatedResponse[T] {
+	page := cursorPage[T](nil, "")
+	page.HistoryPruned = true
+	return page
 }
 
 func parseLimit(r *http.Request) int {
@@ -215,7 +234,7 @@ func (s *Server) handleGetBlock(w http.ResponseWriter, r *http.Request) {
 
 	block, err := s.provider.GetBlock(ctx, number)
 	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "block")
 		return
 	}
 	if block == nil {
@@ -225,7 +244,7 @@ func (s *Server) handleGetBlock(w http.ResponseWriter, r *http.Request) {
 
 	txs, err := s.provider.GetTransactionsByBlock(ctx, number)
 	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "block")
 		return
 	}
 
@@ -283,7 +302,7 @@ func (s *Server) handleGetTransaction(w http.ResponseWriter, r *http.Request) {
 
 	tx, err := s.provider.GetTransactionWithCategories(r.Context(), hash)
 	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "transaction")
 		return
 	}
 	if tx == nil {
@@ -432,8 +451,12 @@ func (s *Server) handleGetAddressTransactions(w http.ResponseWriter, r *http.Req
 	// Opaque cursor (RD-1149) is keyset-exact and takes precedence over the
 	// legacy ?before= block bound; the provider returns the next-page cursor.
 	txs, nextCursor, err := s.provider.GetTransactionsByAddress(r.Context(), address, limit, cursor, beforeBlock)
+	if errors.Is(err, types.ErrHistoryPruned) {
+		writeJSON(w, prunedPage[types.Transaction]())
+		return
+	}
 	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "address transactions")
 		return
 	}
 
@@ -462,8 +485,12 @@ func (s *Server) handleGetAddressTransfers(w http.ResponseWriter, r *http.Reques
 	// here because this endpoint pages by ?page=, not by opaque cursor.
 	fetch := offset + pageSize + 1
 	transfers, _, err := s.provider.GetTransfersByAddress(r.Context(), address, fetch, "", nil)
+	if errors.Is(err, types.ErrHistoryPruned) {
+		writeJSON(w, prunedPage[types.TokenTransfer]())
+		return
+	}
 	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "address transfers")
 		return
 	}
 
