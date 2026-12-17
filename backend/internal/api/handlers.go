@@ -925,8 +925,11 @@ func prunedPage[T any]() types.PaginatedResponse[T] {
 // message, never the source's error text. A 500's cause is logged.
 func writeReadError(w http.ResponseWriter, err error, what string) {
 	code, msg := ReadErrorAnswer(err, what)
-	if code == http.StatusInternalServerError {
+	switch code {
+	case http.StatusInternalServerError:
 		log.Warn("explorer read failed", "what", what, "error", LogSafeError(err))
+	case http.StatusBadRequest:
+		log.Info("explorer read rejected", "what", what, "error", LogSafeError(err))
 	}
 	http.Error(w, msg, code)
 }
@@ -1408,6 +1411,7 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 	logs, err := s.provider.GetLogs(r.Context(), address, topic0, fromBlock, toBlock, limit)
 	if err != nil {
 		if ReadErrorStatus(err) == http.StatusBadRequest {
+			log.Info("explorer read rejected", "what", "logs", "error", LogSafeError(err))
 			http.Error(w, "invalid logs query: set an address, a topic0 or a block range", http.StatusBadRequest)
 			return
 		}

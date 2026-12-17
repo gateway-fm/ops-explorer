@@ -37,8 +37,11 @@ func writeError(w http.ResponseWriter, msg string, code int) {
 // fixed message, never the source's error text. A 500's cause is logged.
 func writeReadError(w http.ResponseWriter, err error, what string) {
 	code, msg := api.ReadErrorAnswer(err, what)
-	if code == http.StatusInternalServerError {
+	switch code {
+	case http.StatusInternalServerError:
 		log.Warn("public api read failed", "what", what, "error", api.LogSafeError(err))
+	case http.StatusBadRequest:
+		log.Info("public api read rejected", "what", what, "error", api.LogSafeError(err))
 	}
 	writeError(w, msg, code)
 }
