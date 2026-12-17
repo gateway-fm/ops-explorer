@@ -1,8 +1,17 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import { renderWithProviders } from '../test/render';
 import { server, http, HttpResponse, API, makeBlock, makeTx } from '../test/msw';
 import { Home } from './Home';
+
+vi.mock('../lib/auth', () => ({
+  useAuth: () => ({ auth: { did: null, expiresAt: null }, isLoading: false }),
+}));
+
+vi.mock('../hooks/useImpersonation', () => ({
+  getImpersonationTokenHeader: () => null,
+  useImpersonation: () => ({ session: null }),
+}));
 
 // Home renders happy / empty (PLAN §6) via MSW. The chart child fetches
 // tx-history through the same server; default handler returns [].

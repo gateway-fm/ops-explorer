@@ -57,9 +57,16 @@ type DataProvider interface {
 	// cursor is keyset-exact (RD-1149) and never skips rows at a block boundary,
 	// unlike the block-exclusive beforeBlock path.
 	GetTransactionsByAddress(ctx context.Context, address string, limit int, cursor string, beforeBlock *uint64) ([]types.Transaction, string, error)
-	GetInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error)
-	GetTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error)
-	GetLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error)
+	// GetAll* read every internal call, token transfer or log of a transaction,
+	// up to types.MaxTxScopedRows each: for views of the whole transaction
+	// (Flow, the Markdown page). The JSON list endpoints use the *Page reads,
+	// which return one page and the cursor of the next ("" on the last page).
+	GetAllInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error)
+	GetAllTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error)
+	GetAllLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error)
+	GetInternalTransactionsByTxPage(ctx context.Context, txHash, cursor string, limit int) ([]types.InternalTransaction, string, error)
+	GetTransfersByTransactionPage(ctx context.Context, txHash, cursor string, limit int) ([]types.TokenTransfer, string, error)
+	GetLogsByTransactionPage(ctx context.Context, txHash, cursor string, limit int) ([]types.Log, string, error)
 	GetOPDeposit(ctx context.Context, txHash string) (*types.OPDeposit, error)
 
 	GetAddressStats(ctx context.Context, address string) (*types.AddressStats, error)
@@ -183,14 +190,23 @@ func (p *DirectDBProvider) GetTransaction(ctx context.Context, hash string) (*ty
 func (p *DirectDBProvider) GetTransactionsByAddress(ctx context.Context, address string, limit int, cursor string, beforeBlock *uint64) ([]types.Transaction, string, error) {
 	return nil, "", ErrChainDataNotAvailable
 }
-func (p *DirectDBProvider) GetInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error) {
+func (p *DirectDBProvider) GetAllInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error) {
 	return nil, ErrChainDataNotAvailable
 }
-func (p *DirectDBProvider) GetTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error) {
+func (p *DirectDBProvider) GetAllTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error) {
 	return nil, ErrChainDataNotAvailable
 }
-func (p *DirectDBProvider) GetLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error) {
+func (p *DirectDBProvider) GetAllLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error) {
 	return nil, ErrChainDataNotAvailable
+}
+func (p *DirectDBProvider) GetInternalTransactionsByTxPage(ctx context.Context, txHash, cursor string, limit int) ([]types.InternalTransaction, string, error) {
+	return nil, "", ErrChainDataNotAvailable
+}
+func (p *DirectDBProvider) GetTransfersByTransactionPage(ctx context.Context, txHash, cursor string, limit int) ([]types.TokenTransfer, string, error) {
+	return nil, "", ErrChainDataNotAvailable
+}
+func (p *DirectDBProvider) GetLogsByTransactionPage(ctx context.Context, txHash, cursor string, limit int) ([]types.Log, string, error) {
+	return nil, "", ErrChainDataNotAvailable
 }
 func (p *DirectDBProvider) GetOPDeposit(ctx context.Context, txHash string) (*types.OPDeposit, error) {
 	return nil, ErrChainDataNotAvailable
@@ -588,22 +604,48 @@ func (p *ProxyDataProvider) GetTransactionsByAddress(ctx context.Context, addres
 	return res.Transactions, res.NextCursor, nil
 }
 
-func (p *ProxyDataProvider) GetInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error) {
+func (p *ProxyDataProvider) GetAllInternalTransactionsByTx(ctx context.Context, txHash string) ([]types.InternalTransaction, error) {
 	var t []types.InternalTransaction
 	err := p.doRequest(ctx, "GET", fmt.Sprintf("/api/v1/explorer/transactions/%s/internal", txHash), nil, &t)
 	return t, err
 }
 
-func (p *ProxyDataProvider) GetTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error) {
+func (p *ProxyDataProvider) GetAllTransfersByTransaction(ctx context.Context, txHash string) ([]types.TokenTransfer, error) {
 	var t []types.TokenTransfer
 	err := p.doRequest(ctx, "GET", fmt.Sprintf("/api/v1/explorer/transactions/%s/transfers", txHash), nil, &t)
 	return t, err
 }
 
-func (p *ProxyDataProvider) GetLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error) {
+func (p *ProxyDataProvider) GetAllLogsByTransaction(ctx context.Context, txHash string) ([]types.Log, error) {
 	var l []types.Log
 	err := p.doRequest(ctx, "GET", fmt.Sprintf("/api/v1/explorer/transactions/%s/logs", txHash), nil, &l)
 	return l, err
+}
+
+// The privacy proxy returns a transaction's lists whole; the *Page reads cut
+// them into pages here.
+func (p *ProxyDataProvider) GetInternalTransactionsByTxPage(ctx context.Context, txHash, cursor string, limit int) ([]types.InternalTransaction, string, error) {
+	rows, err := p.GetAllInternalTransactionsByTx(ctx, txHash)
+	if err != nil {
+		return nil, "", err
+	}
+	return PageLocally(rows, cursor, limit)
+}
+
+func (p *ProxyDataProvider) GetTransfersByTransactionPage(ctx context.Context, txHash, cursor string, limit int) ([]types.TokenTransfer, string, error) {
+	rows, err := p.GetAllTransfersByTransaction(ctx, txHash)
+	if err != nil {
+		return nil, "", err
+	}
+	return PageLocally(rows, cursor, limit)
+}
+
+func (p *ProxyDataProvider) GetLogsByTransactionPage(ctx context.Context, txHash, cursor string, limit int) ([]types.Log, string, error) {
+	rows, err := p.GetAllLogsByTransaction(ctx, txHash)
+	if err != nil {
+		return nil, "", err
+	}
+	return PageLocally(rows, cursor, limit)
 }
 
 func (p *ProxyDataProvider) GetOPDeposit(ctx context.Context, txHash string) (*types.OPDeposit, error) {

@@ -56,6 +56,8 @@ type OAuthErrorResponse struct {
 }
 
 type AuthStatus struct {
+	// Enabled reports that SSO login is available on this explorer.
+	Enabled       bool   `json:"enabled"`
 	Authenticated bool   `json:"authenticated"`
 	DID           string `json:"did,omitempty"`
 	ExpiresAt     int64  `json:"expires_at,omitempty"`

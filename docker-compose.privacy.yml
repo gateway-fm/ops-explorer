@@ -42,10 +42,29 @@ services:
       - default
       - privacy-proxy
 
+  # The public-api reads the indexer directly, past the Open Privacy Suite.
+  # With PRIVACY_MODE set it serves no chain data (only /health, /version and
+  # /api/v1/chain-info) and refuses AGENT_ENDPOINTS=true, and its port is not
+  # published: the explorer's data comes from the api, through the suite.
+  # AGENT_ENDPOINTS defaults off here so the base file's local default does
+  # not stop it.
   public-api:
+    environment:
+      PRIVACY_MODE: "true"
+      AGENT_ENDPOINTS: ${AGENT_ENDPOINTS:-false}
+    ports: !reset []
     networks:
       - default
       - privacy-proxy
+
+  # The frontend image refuses AGENT_ENDPOINTS=true when this is set: the
+  # public-api reads the indexer directly, past the Open Privacy Suite. The
+  # API docs page sends its requests to the explorer's own origin (the api,
+  # through the suite) instead of the public-api.
+  frontend:
+    environment:
+      PRIVACY_MODE: "true"
+      VITE_PUBLIC_API_URL: ""
 
 networks:
   privacy-proxy:

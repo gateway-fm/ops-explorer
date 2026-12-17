@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"errors"
 	"math/big"
 	"strings"
 	"time"
@@ -88,6 +89,10 @@ type Transaction struct {
 	TxCategories          []string          `json:"txCategories,omitempty"`
 	TokenTransferCount    int               `json:"tokenTransferCount,omitempty"`
 	AddressMetadata       map[string]string `json:"addressMetadata,omitempty"`
+	// ServedFromNode is set when the indexer answered from the node because the
+	// transaction's block is pruned from its index. Its logs, token transfers and
+	// internal calls are then not stored and read as empty lists, not as an error.
+	ServedFromNode bool `json:"-"`
 }
 
 type Token struct {
@@ -186,6 +191,24 @@ type Log struct {
 	AddressMetadata map[string]string `json:"addressMetadata,omitempty"`
 }
 
+// MaxTxScopedRows bounds the rows of one kind (logs, token transfers or internal
+// calls) read for a single transaction; past it a transaction is shown in part.
+const MaxTxScopedRows = 5000
+
+// ErrHistoryPruned reports that a read reached history the indexer has pruned
+// (PRUNE_RETAIN_BLOCKS): gRPC OutOfRange / HISTORY_PRUNED. It is the end of the
+// history that can be read, not a failure. A whole-list read (GetAll*) returns
+// the rows it read before reaching it together with an error wrapping this; a
+// page read returns no rows and no next cursor with it.
+var ErrHistoryPruned = errors.New("history pruned from the index")
+
+// TxScopedPageSize is the default page of a transaction's logs, token transfers
+// or internal calls on the JSON APIs; TxScopedMaxPageSize caps a requested page.
+const (
+	TxScopedPageSize    = 50
+	TxScopedMaxPageSize = 100
+)
+
 type InternalTransaction struct {
 	ID           int64      `json:"id"`
 	TxHash       string     `json:"txHash"`
@@ -223,12 +246,37 @@ type AddressInfo struct {
 }
 
 type ChainStats struct {
-	TotalBlocks       int64   `json:"totalBlocks"`
-	TotalTransactions int64   `json:"totalTransactions"`
-	TotalAddresses    int64   `json:"totalAddresses"`
-	TotalTokens       int64   `json:"totalTokens"`
-	AvgBlockTime      float64 `json:"avgBlockTime"`
-	PrivacyEnabled    bool    `json:"privacyEnabled"`
+	TotalBlocks       int64    `json:"totalBlocks"`
+	TotalTransactions int64    `json:"totalTransactions"`
+	TotalAddresses    int64    `json:"totalAddresses"`
+	TotalTokens       int64    `json:"totalTokens"`
+	AvgBlockTime      float64  `json:"avgBlockTime"`
+	PrivacyEnabled    bool     `json:"privacyEnabled"`
+	Unavailable       []string `json:"unavailable,omitempty"`
+}
+
+// ChainStatFields lists every ChainStats value a response can mark unavailable.
+func ChainStatFields() []string {
+	return []string{"totalBlocks", "totalTransactions", "totalAddresses", "totalTokens", "avgBlockTime"}
+}
+
+// ZeroUnavailable sets each value listed in Unavailable to a zero placeholder,
+// so a value the source could not provide never reads as a real count.
+func (s *ChainStats) ZeroUnavailable() {
+	for _, field := range s.Unavailable {
+		switch field {
+		case "totalBlocks":
+			s.TotalBlocks = 0
+		case "totalTransactions":
+			s.TotalTransactions = 0
+		case "totalAddresses":
+			s.TotalAddresses = 0
+		case "totalTokens":
+			s.TotalTokens = 0
+		case "avgBlockTime":
+			s.AvgBlockTime = 0
+		}
+	}
 }
 
 // RowAddressInfo is what a list page knows about an address in its rows.
@@ -245,6 +293,10 @@ type PaginatedResponse[T any] struct {
 	NextCursor  *string                   `json:"nextCursor,omitempty"`
 	HasMore     bool                      `json:"hasMore"`
 	AddressInfo map[string]RowAddressInfo `json:"addressInfo,omitempty"`
+	// HistoryPruned is set when the list ends because the indexer pruned the
+	// rest of its history (ErrHistoryPruned): HasMore is false, and rows that
+	// were not read are gone, not absent.
+	HistoryPruned bool `json:"historyPruned,omitempty"`
 }
 
 type OffsetPaginatedResponse[T any] struct {

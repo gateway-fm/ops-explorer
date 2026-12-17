@@ -12,13 +12,10 @@ import { SearchBar } from '../components/SearchBar';
 import { Skeleton } from '../components/ui/skeleton';
 import { branding } from '../lib/branding';
 import { features } from '../lib/features';
+import { formatChainStat, useChainStats } from '../hooks/useChainStats';
 
 export function Home() {
-  const { data: stats } = useQuery({
-    queryKey: ['stats'],
-    queryFn: api.getStats,
-    refetchInterval: 2000,
-  });
+  const { data: stats } = useChainStats(true, 2000);
 
   const { data: blocks } = useQuery({
     queryKey: ['blocks', 10],
@@ -119,25 +116,25 @@ export function Home() {
             <>
               <StatCard
                 label="Total Blocks"
-                value={stats.totalBlocks?.toLocaleString() ?? '-'}
+                value={formatChainStat(stats, 'totalBlocks')}
                 icon={<Boxes className="w-5 h-5" />}
                 color="blue"
               />
               <StatCard
                 label="Total Transactions"
-                value={stats.totalTransactions?.toLocaleString() ?? '-'}
+                value={formatChainStat(stats, 'totalTransactions')}
                 icon={<ArrowLeftRight className="w-5 h-5" />}
                 color="green"
               />
               <StatCard
                 label="Total Addresses"
-                value={stats.totalAddresses?.toLocaleString() ?? '-'}
+                value={formatChainStat(stats, 'totalAddresses')}
                 icon={<Users className="w-5 h-5" />}
                 color="purple"
               />
               <StatCard
                 label="Avg Block Time"
-                value={stats.avgBlockTime ? `${stats.avgBlockTime.toFixed(2)}s` : '-'}
+                value={formatChainStat(stats, 'avgBlockTime')}
                 icon={<Clock className="w-5 h-5" />}
                 color="amber"
               />
