@@ -1,9 +1,10 @@
 import { Link, Outlet, useNavigate } from 'react-router-dom';
 import { useState, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Search, Menu, X, ArrowLeftRight, Users, Coins, ShieldCheck, Boxes, Fuel, Eye, Info, BookOpen, BarChart3 } from 'lucide-react';
+import { Search, Menu, X, ArrowLeftRight, Users, Coins, ShieldCheck, Boxes, Fuel, Eye, Info, BookOpen, BarChart3, Wallet } from 'lucide-react';
 import { api } from '../lib/api';
 import type { SearchSuggestion } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { NavDropdown } from './NavDropdown';
 import { MobileNetworkList } from './NetworkMenu';
 import { AddNetworkButton } from './AddNetworkButton';
@@ -40,6 +41,7 @@ const mobileNavItems = [
 
 export function Layout() {
   const privacyEnabled = usePrivacyEnabled();
+  const { isAuthenticated, auth } = useAuth();
   const [search, setSearch] = useState('');
   const {
     suggestions,
@@ -344,6 +346,16 @@ export function Layout() {
                     </Link>
                   );
                 })}
+                {isAuthenticated && auth.walletManagementUrl && (
+                  <a
+                    href={auth.walletManagementUrl}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="flex items-center gap-3 px-4 py-3 hover:bg-primary-50 dark:hover:bg-primary-900/20 transition-colors"
+                  >
+                    <Wallet className="w-5 h-5 text-neutral-500" />
+                    <span className="text-sm text-neutral-700">Manage wallets in OPS</span>
+                  </a>
+                )}
               </div>
 
               {/* Mobile ETH Price - hidden for now

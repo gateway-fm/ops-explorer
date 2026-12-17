@@ -30,7 +30,7 @@ func buildPaths() map[string]any {
 			"get": endpoint("Get latest block", "Returns the most recent block.", nil, ref("Block")),
 		},
 		"/blocks/{number}": map[string]any{
-			"get": endpoint("Get block by number", "Returns block detail with transactions.", []param{
+			"get": endpoint("Get block by number", "Returns block detail with transactions. A block the indexer has pruned from its history answers 404.", []param{
 				pathParam("number", "integer", "Block number"),
 			}, map[string]any{
 				"type": "object",
@@ -85,19 +85,19 @@ func buildPaths() map[string]any {
 			}, ref("AddressInfo")),
 		},
 		"/addresses/{address}/transactions": map[string]any{
-			"get": endpoint("Get address transactions", "Returns transactions for an address.", []param{
+			"get": endpoint("Get address transactions", "Returns transactions for an address. historyPruned is true when the list ends because the indexer pruned the rest of its history (hasMore is then false).", []param{
 				pathParam("address", "string", "Ethereum address"),
 				queryParam("limit", "integer", "Number of results", false),
 				queryParam("cursor", "string", "Opaque keyset cursor from a previous page's nextCursor; takes precedence over 'before' and pages without skipping rows at a block boundary", false),
 				queryParam("before", "string", "Legacy block-exclusive cursor (may skip rows at a block boundary; prefer 'cursor')", false),
-			}, ref("CursorPaginatedTransactions")),
+			}, txScopedPageSchema(ref("Transaction"))),
 		},
 		"/addresses/{address}/transfers": map[string]any{
-			"get": endpoint("Get address transfers", "Returns token transfers for an address.", []param{
+			"get": endpoint("Get address transfers", "Returns token transfers for an address. historyPruned is true when the list ends because the indexer pruned the rest of its history (hasMore is then false).", []param{
 				pathParam("address", "string", "Ethereum address"),
 				queryParam("page", "integer", "Page number", false),
 				queryParam("pageSize", "integer", "Page size", false),
-			}, ref("CursorPaginatedTokenTransfers")),
+			}, txScopedPageSchema(ref("TokenTransfer"))),
 		},
 		"/addresses/{address}/balances": map[string]any{
 			"get": endpoint("Get address token balances", "Returns token balances for an address.", []param{
@@ -611,8 +611,9 @@ func cursorPaginatedSchema(itemSchema map[string]any) map[string]any {
 	}
 }
 
-// txScopedPageSchema is cursorPaginatedSchema plus historyPruned, for one page
-// of a transaction's logs, token transfers or internal calls.
+// txScopedPageSchema is cursorPaginatedSchema plus historyPruned, for a list
+// that can end at pruned history: one page of a transaction's logs, token
+// transfers or internal calls, or of an address's transactions or transfers.
 func txScopedPageSchema(itemSchema map[string]any) map[string]any {
 	s := cursorPaginatedSchema(itemSchema)
 	s["properties"].(map[string]any)["historyPruned"] = map[string]any{"type": "boolean"}

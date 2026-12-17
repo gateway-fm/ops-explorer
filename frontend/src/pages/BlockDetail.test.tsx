@@ -105,7 +105,10 @@ describe('BlockDetail', () => {
   });
 
   it('renders the error state when the block is not found', async () => {
-    server.use(http.get(`${API}/blocks/999`, () => HttpResponse.json({ error: 'not found' }, { status: 404 })));
+    server.use(
+      http.get(`${API}/blocks/999`, () => HttpResponse.json({ error: 'not found' }, { status: 404 })),
+      http.get(`${API}/blocks/999/internal`, () => HttpResponse.json([])),
+    );
     mount(999);
     await waitFor(() => expect(screen.getByTestId('app-error')).toBeInTheDocument());
     expect(screen.getByText('Block not found')).toBeInTheDocument();

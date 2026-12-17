@@ -19,6 +19,9 @@ const mockGetGasPrices = vi.fn();
 const mockGetStats = vi.fn();
 const mockSearchSuggestions = vi.fn();
 const mockUsePrivacyEnabled = vi.fn();
+const mockUseAuth = vi.fn();
+vi.mock('../lib/auth', () => ({ useAuth: () => mockUseAuth() }));
+beforeEach(() => mockUseAuth.mockReturnValue({ isAuthenticated: false, auth: {} }));
 vi.mock('../lib/api', () => ({
   api: {
     getPrice: () => mockGetPrice(),
@@ -151,4 +154,16 @@ describe('Layout mobile search', () => {
     await user.click(await within(overlay).findByText('TICK'));
     expect(screen.getByTestId('loc')).toHaveTextContent(`/token/${token}`);
   });
+});
+
+it('shows the OPS wallet-management link in the signed-in mobile menu', async () => {
+  const walletManagementUrl = 'https://ops.example.com/oauth/wallet-management';
+  setPrivacy(true);
+  setBackendPrivacy(true);
+  mockUseAuth.mockReturnValue({ isAuthenticated: true, auth: { walletManagementUrl } });
+  await renderLayout();
+
+  await userEvent.click(screen.getByTestId('mobile-menu-trigger'));
+  const menu = within(screen.getByTestId('mobile-menu-overlay'));
+  expect(menu.getByRole('link', { name: 'Manage wallets in OPS' })).toHaveAttribute('href', walletManagementUrl);
 });

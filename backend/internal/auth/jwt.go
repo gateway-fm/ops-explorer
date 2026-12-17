@@ -18,10 +18,18 @@ import (
 )
 
 type JWTClaims struct {
-	Subject   string `json:"sub"` // DID
-	ExpiresAt int64  `json:"exp"`
-	IssuedAt  int64  `json:"iat"`
-	KYC       bool   `json:"kyc,omitempty"`
+	Subject   string           `json:"sub"` // DID
+	ExpiresAt int64            `json:"exp"`
+	IssuedAt  int64            `json:"iat"`
+	KYC       bool             `json:"kyc,omitempty"`
+	Audience  jwt.ClaimStrings `json:"aud,omitempty"`
+}
+
+const explorerReadAudience = "ops:explorer:read"
+
+func isExplorerReadToken(token string) bool {
+	claims, err := ExtractClaims(token)
+	return err == nil && len(claims.Audience) == 1 && claims.Audience[0] == explorerReadAudience
 }
 
 // ExtractClaims extracts claims from a JWT without verifying the signature

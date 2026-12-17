@@ -64,6 +64,9 @@ volume mappings, which legacy `docker-compose` v1 does not support.
 
 - **The Open Privacy Suite is a hard dependency.** If it is unreachable, authenticated endpoints
   return errors. Co-deploy it, or bring it up and confirm it is healthy before the explorer.
+- **Don't cache `/api`.** Every API response in privacy mode is specific to the viewer and is
+  sent with `Cache-Control: private, no-store`. Don't configure a CDN or reverse proxy to cache
+  `/api` paths or to override those headers.
 - **Client id alignment.** `SSO_CLIENT_ID` (default `explorer`) must match the client
   registered in the Open Privacy Suite, or sign-in fails. See [Authentication](../authentication/).
 - **Database role.** The explorer's own Postgres is used for contract-verification metadata
