@@ -338,6 +338,7 @@ export function Address() {
           <TransactionsPanel
             data={txs?.data}
             hasMore={!!txs?.hasMore}
+            pruned={!!txs?.historyPruned}
             isLoading={txsLoading}
             currentAddress={info.address}
             tokenTransferCount={info.tokenTransferCount}
@@ -352,6 +353,7 @@ export function Address() {
           <TransfersPanel
             data={transfers?.data}
             hasMore={!!transfers?.hasMore}
+            pruned={!!transfers?.historyPruned}
             isLoading={transfersLoading}
             currentAddress={info.address}
             onLoadMore={() => {
@@ -809,6 +811,15 @@ function EmptyRow({ children }: { children: React.ReactNode }) {
   );
 }
 
+// An address list that reached history the indexer has pruned ends here.
+function PrunedRow() {
+  return (
+    <div className="border-t border-neutral-200 px-4 py-3 text-center text-sm text-neutral-500" data-testid="address-list-pruned">
+      Older entries are no longer kept in the explorer&apos;s index.
+    </div>
+  );
+}
+
 function Th({
   children,
   align = 'left',
@@ -885,6 +896,7 @@ function OffsetPager({
 function TransactionsPanel({
   data,
   hasMore,
+  pruned,
   isLoading,
   currentAddress,
   onLoadMore,
@@ -893,6 +905,8 @@ function TransactionsPanel({
 }: {
   data: Transaction[] | undefined;
   hasMore: boolean;
+  // The list ended at history the indexer has pruned.
+  pruned: boolean;
   isLoading: boolean;
   currentAddress: string;
   onLoadMore: () => void;
@@ -900,6 +914,7 @@ function TransactionsPanel({
   onShowTransfers: () => void;
 }) {
   if (isLoading && !data) return <RowsSkeleton rows={4} />;
+  if (!data?.length && pruned) return <PanelShell><PrunedRow /></PanelShell>;
   if (!data?.length) {
     return (
       <PanelShell>
@@ -938,6 +953,7 @@ function TransactionsPanel({
         </tbody>
       </table>
       {hasMore && <LoadMore onClick={onLoadMore} />}
+      {!hasMore && pruned && <PrunedRow />}
     </PanelShell>
   );
 }
@@ -1031,17 +1047,21 @@ function DirectionPill({ outgoing }: { outgoing: boolean }) {
 function TransfersPanel({
   data,
   hasMore,
+  pruned,
   isLoading,
   currentAddress,
   onLoadMore,
 }: {
   data: TokenTransfer[] | undefined;
   hasMore: boolean;
+  // The list ended at history the indexer has pruned.
+  pruned: boolean;
   isLoading: boolean;
   currentAddress: string;
   onLoadMore: () => void;
 }) {
   if (isLoading && !data) return <RowsSkeleton rows={4} />;
+  if (!data?.length && pruned) return <PanelShell><PrunedRow /></PanelShell>;
   if (!data?.length) return <PanelShell><EmptyRow>No token transfers involving this address.</EmptyRow></PanelShell>;
 
   return (
@@ -1089,6 +1109,7 @@ function TransfersPanel({
         </tbody>
       </table>
       {hasMore && <LoadMore onClick={onLoadMore} />}
+      {!hasMore && pruned && <PrunedRow />}
     </PanelShell>
   );
 }

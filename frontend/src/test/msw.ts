@@ -74,6 +74,8 @@ export const defaultHandlers = [
     HttpResponse.json({ data: [makeTx(1), makeTx(2)], total: 2, page: 1, pageSize: 25, totalPages: 1 }),
   ),
   http.get(`${API}/search/suggestions`, () => HttpResponse.json({ query: '', suggestions: [] })),
+  // Fixture addresses have no contract metadata unless a test provides it.
+  http.get(`${API}/addresses/:address/contract`, () => new HttpResponse(null, { status: 404 })),
 ];
 
 export const server = setupServer(...defaultHandlers);

@@ -26,6 +26,7 @@ func makeFakeJWT(t *testing.T, sub string, exp int64) string {
 		"sub": sub,
 		"exp": exp,
 		"iat": 1700000000,
+		"aud": []string{"ops:explorer:read"},
 	})
 	if err != nil {
 		t.Fatalf("marshal JWT payload: %v", err)

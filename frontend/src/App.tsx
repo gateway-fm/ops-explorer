@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { TooltipProvider } from './components/ui/tooltip';
 import { AuthProvider } from './lib/auth';
-import { ImpersonationProvider, ImpersonationTokenMirror } from './hooks/useImpersonation';
+import { ImpersonationProvider } from './hooks/useImpersonation';
+import { ViewerIdentitySync } from './lib/viewerIdentity';
 import { ThemeProvider } from './hooks/useTheme';
 import { getConfig } from './lib/runtimeConfig';
 import { shouldRetryQuery } from './lib/queryRetry';
@@ -45,7 +46,7 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <ImpersonationProvider>
-          <ImpersonationTokenMirror />
+          <ViewerIdentitySync>
           <TooltipProvider delayDuration={200}>
             <BrowserRouter basename={getConfig('VITE_BASE_PATH', '')}>
               <Routes>
@@ -74,6 +75,7 @@ function App() {
               </Routes>
             </BrowserRouter>
           </TooltipProvider>
+          </ViewerIdentitySync>
         </ImpersonationProvider>
       </AuthProvider>
     </QueryClientProvider>
