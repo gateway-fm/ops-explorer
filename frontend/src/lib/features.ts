@@ -47,6 +47,16 @@ export interface FeatureFlags {
    * (including the 15s Layout header poller); the backend mounts no /gas route.
    */
   gasTracker: boolean;
+
+  /**
+   * Event-signature lookups on 4byte.directory for logs the bundled table
+   * doesn't decode.
+   *
+   * Disabled in privacy mode (VITE_PRIVACY_MODE=true). The lookup sends a
+   * log's topic0 to an outside service, and in privacy mode the logs a viewer
+   * sees are scoped to that viewer. When off, unknown events show raw topics.
+   */
+  externalSignatureLookup: boolean;
 }
 
 function isPrivacyMode(): boolean {
@@ -59,6 +69,7 @@ export function features(): FeatureFlags {
     contractVerification: !privacyMode,
     charts: !privacyMode,
     gasTracker: !privacyMode,
+    externalSignatureLookup: !privacyMode,
   };
 }
 

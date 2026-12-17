@@ -9,7 +9,7 @@ import { API, http, HttpResponse, server } from '../test/msw';
 import { GrantedTransactionDetail } from './GrantedTransactionDetail';
 import { GrantedAddressPage } from './GrantedAddressPage';
 
-const viewing = vi.hoisted(() => ({ isActive: false }));
+const viewing = vi.hoisted(() => ({ isActive: false, restoring: false }));
 vi.mock('../lib/auth', () => ({ useAuth: () => ({ isAuthenticated: true, isLoading: false, auth: { did: 'did:viewer' } }) }));
 vi.mock('../hooks/useImpersonation', () => ({ useImpersonation: () => viewing, getImpersonationTokenHeader: () => null }));
 
@@ -29,7 +29,7 @@ function Navigation() {
 }
 
 describe('GrantedTransactionDetail', () => {
-  beforeEach(() => { viewing.isActive = false; });
+  beforeEach(() => { Object.assign(viewing, { isActive: false, restoring: false }); });
   it.each(['downgrade', 'scope restriction'])('revalidates a recently visited Full detail after a grant %s without displaying cached fields', async (change) => {
     let restricted = false;
     let finishRevalidation!: () => void;
@@ -147,5 +147,22 @@ describe('GrantedTransactionDetail', () => {
     await screen.findByText('0x123');
     expect(screen.getByText('Disclosed')).toBeInTheDocument();
     expect(screen.getByText('21,000')).toBeInTheDocument();
+  });
+
+  it('treats an empty ?as= as no View-as and loads the detail', async () => {
+    const getDetail = vi.fn(() => HttpResponse.json({ tx_hash: '0x123', block_number: 20, tx_index: 2, block_timestamp: 1700000000, from: '0xabc', to: '0xdef', value: '0', gas_used: 21000, gas_price: 2, tx_type: 0, input_data: '0x', status: 1 }));
+    server.use(http.get(`${API}/privacy/grant/g/a/transactions/0x123`, getDetail));
+    renderWithProviders(<GrantedTransactionDetail />, { path: '/grant/:grantId/:addressId/tx/:hash', initialEntries: ['/grant/g/a/tx/0x123?as='] });
+    await screen.findByText('0x123');
+    expect(getDetail).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not load the detail while a View-as URL is being restored', async () => {
+    viewing.restoring = true;
+    const getDetail = vi.fn(() => HttpResponse.json({ tx_hash: '0x123' }));
+    server.use(http.get(`${API}/privacy/grant/g/a/transactions/0x123`, getDetail));
+    renderWithProviders(<GrantedTransactionDetail />, { path: '/grant/:grantId/:addressId/tx/:hash', initialEntries: ['/grant/g/a/tx/0x123?as=restoring'] });
+    await screen.findByText('Transaction details not available');
+    expect(getDetail).not.toHaveBeenCalled();
   });
 });

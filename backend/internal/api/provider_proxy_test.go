@@ -14,11 +14,46 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"explorer/internal/rpc"
 	"explorer/internal/types"
 )
+
+func TestPrivacyStatsPreservesPartialAvailability(t *testing.T) {
+	provider, ctx := ppProxy(t, `{"totalBlocks":180,"totalTransactions":9,"totalAddresses":0,"totalTokens":12,"unavailable":["totalTransactions"]}`)
+	s := &Server{provider: provider, privacyClient: hpFakePrivacyClient(t)}
+	w := httptest.NewRecorder()
+	s.handleGetStats(w, httptest.NewRequest(http.MethodGet, "/api/stats", nil).WithContext(ctx))
+	var stats types.ChainStats
+	if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "private, no-store" ||
+		!stats.PrivacyEnabled || stats.TotalBlocks != 180 || stats.TotalAddresses != 0 ||
+		stats.TotalTransactions != 0 || stats.TotalTokens != 0 ||
+		!slices.Equal(stats.Unavailable, []string{"totalTransactions", "totalTokens"}) {
+		t.Fatalf("unexpected stats response: status=%d headers=%v body=%s", w.Code, w.Header(), w.Body)
+	}
+}
+
+func TestPrivacyStatsViewAsSuppressesLegacyScopedTotals(t *testing.T) {
+	provider, ctx := ppProxy(t, `{"totalBlocks":180,"totalTransactions":24,"totalAddresses":8,"totalTokens":12}`)
+	ctx = WithImpersonation(ctx, ImpersonationSession{TargetDID: "did:test:target", OrgID: "org-1"})
+	s := &Server{provider: provider, privacyClient: hpFakePrivacyClient(t)}
+	w := httptest.NewRecorder()
+	s.handleGetStats(w, httptest.NewRequest(http.MethodGet, "/api/stats", nil).WithContext(ctx))
+	var stats types.ChainStats
+	if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || stats.TotalBlocks != 180 || stats.TotalTransactions != 0 ||
+		stats.TotalAddresses != 0 || stats.TotalTokens != 0 ||
+		!slices.Equal(stats.Unavailable, []string{"totalTokens", "totalTransactions", "totalAddresses"}) {
+		t.Fatalf("unexpected View-as stats response: status=%d body=%s", w.Code, w.Body)
+	}
+}
 
 // ppProxy stands up a mock privacy-proxy returning `body` (JSON) for any path,
 // and a ProxyDataProvider pointed at it. The auth token is injected via ctx.

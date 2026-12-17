@@ -1,5 +1,7 @@
 package publicapi
 
+import "explorer/internal/types"
+
 func buildOpenAPISpec() map[string]any {
 	return map[string]any{
 		"openapi": "3.0.3",
@@ -52,19 +54,30 @@ func buildPaths() map[string]any {
 			}, ref("Transaction")),
 		},
 		"/transactions/{hash}/logs": map[string]any{
-			"get": endpoint("Get transaction logs", "Returns event logs for a transaction.", []param{
+			"get": endpoint("Get transaction logs", "Returns event logs for a transaction, one page at a time, in the paginated envelope: nextCursor carries the cursor of the next page and is absent on the last page (hasMore is then false). historyPruned is true when the list ends because the indexer pruned the rest of its history.", []param{
 				pathParam("hash", "string", "Transaction hash"),
-			}, arrayOf(ref("Log"))),
+				queryParam("limit", "integer", "Rows per page (default 50, max 100)", false),
+				queryParam("cursor", "string", "nextCursor from the previous page", false),
+			}, txScopedPageSchema(ref("Log"))),
 		},
 		"/transactions/{hash}/transfers": map[string]any{
-			"get": endpoint("Get transaction transfers", "Returns token transfers in a transaction.", []param{
+			"get": endpoint("Get transaction transfers", "Returns token transfers in a transaction, one page at a time, in the paginated envelope: nextCursor carries the cursor of the next page and is absent on the last page (hasMore is then false). historyPruned is true when the list ends because the indexer pruned the rest of its history.", []param{
 				pathParam("hash", "string", "Transaction hash"),
-			}, arrayOf(ref("TokenTransfer"))),
+				queryParam("limit", "integer", "Rows per page (default 50, max 100)", false),
+				queryParam("cursor", "string", "nextCursor from the previous page", false),
+			}, txScopedPageSchema(ref("TokenTransfer"))),
 		},
 		"/transactions/{hash}/internal": map[string]any{
-			"get": endpoint("Get internal transactions", "Returns internal transactions for a transaction.", []param{
+			"get": endpoint("Get internal transactions", "Returns internal transactions for a transaction, one page at a time, in the paginated envelope: nextCursor carries the cursor of the next page and is absent on the last page (hasMore is then false). historyPruned is true when the list ends because the indexer pruned the rest of its history.", []param{
 				pathParam("hash", "string", "Transaction hash"),
-			}, arrayOf(ref("InternalTransaction"))),
+				queryParam("limit", "integer", "Rows per page (default 50, max 100)", false),
+				queryParam("cursor", "string", "nextCursor from the previous page", false),
+			}, txScopedPageSchema(ref("InternalTransaction"))),
+		},
+		"/transactions/{hash}/flow": map[string]any{
+			"get": endpoint("Get transaction flow", "Returns the transaction as ordered plain-language steps: calls, native and token transfers, and events. Built from the indexer's stored data, with no trace call; capped at 250 steps. When the transaction's block is pruned from the index, notes says steps may be missing.", []param{
+				pathParam("hash", "string", "Transaction hash"),
+			}, ref("TransactionFlow")),
 		},
 		"/addresses/{address}": map[string]any{
 			"get": endpoint("Get address info", "Returns address information including balance, tx count, and contract status.", []param{
@@ -307,6 +320,72 @@ func buildComponents() map[string]any {
 					"callType":     map[string]any{"type": "string"},
 				},
 			},
+			"TransactionFlow": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"txHash":       map[string]any{"type": "string"},
+					"status":       map[string]any{"type": "string", "enum": []string{"success", "failed"}},
+					"currency":     map[string]any{"type": "string"},
+					"hasCallData":  map[string]any{"type": "boolean"},
+					"participants": arrayOf(ref("FlowParticipant")),
+					"steps":        arrayOf(ref("FlowStep")),
+					"totalSteps":   map[string]any{"type": "integer"},
+					"truncated":    map[string]any{"type": "boolean"},
+					"summary":      map[string]any{"type": "string"},
+					"notes":        arrayOf(map[string]any{"type": "string"}),
+				},
+			},
+			"FlowParticipant": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"address":  map[string]any{"type": "string"},
+					"label":    map[string]any{"type": "string"},
+					"kind":     map[string]any{"type": "string", "enum": []string{"account", "contract", "token", "private"}},
+					"verified": map[string]any{"type": "boolean"},
+				},
+			},
+			"FlowStep": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"index":        map[string]any{"type": "integer"},
+					"kind":         map[string]any{"type": "string", "enum": []string{"call", "create", "value_transfer", "token_transfer", "event"}},
+					"depth":        map[string]any{"type": "integer"},
+					"from":         map[string]any{"type": "string"},
+					"to":           map[string]any{"type": "string"},
+					"callType":     map[string]any{"type": "string"},
+					"readOnly":     map[string]any{"type": "boolean"},
+					"traceAddress": map[string]any{"type": "string"},
+					"method":       map[string]any{"type": "string"},
+					"signature":    map[string]any{"type": "string"},
+					"decoded":      map[string]any{"type": "string", "enum": []string{"verified", "common"}},
+					"args": arrayOf(map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"name":  map[string]any{"type": "string"},
+							"type":  map[string]any{"type": "string"},
+							"value": map[string]any{"type": "string"},
+						},
+					}),
+					"value":  map[string]any{"type": "string", "description": "Native currency in wei"},
+					"amount": map[string]any{"type": "string", "description": "value in whole units"},
+					"token": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"address":  map[string]any{"type": "string"},
+							"symbol":   map[string]any{"type": "string"},
+							"standard": map[string]any{"type": "string"},
+							"raw":      map[string]any{"type": "string"},
+							"amount":   map[string]any{"type": "string"},
+							"tokenId":  map[string]any{"type": "string"},
+						},
+					},
+					"logIndex":   map[string]any{"type": "integer"},
+					"error":      map[string]any{"type": "string"},
+					"rolledBack": map[string]any{"type": "boolean"},
+					"repeat":     map[string]any{"type": "integer"},
+					"text":       map[string]any{"type": "string", "description": "The step in plain words"},
+				},
+			},
 			"AddressInfo": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -338,6 +417,11 @@ func buildComponents() map[string]any {
 					"totalAddresses":    map[string]any{"type": "integer"},
 					"totalTokens":       map[string]any{"type": "integer"},
 					"avgBlockTime":      map[string]any{"type": "number"},
+					"unavailable": map[string]any{
+						"type":        "array",
+						"description": "Values the source could not provide; each carries a zero placeholder.",
+						"items":       map[string]any{"type": "string", "enum": types.ChainStatFields()},
+					},
 				},
 			},
 			"SyncStatus": map[string]any{
@@ -525,6 +609,14 @@ func cursorPaginatedSchema(itemSchema map[string]any) map[string]any {
 			"hasMore":    map[string]any{"type": "boolean"},
 		},
 	}
+}
+
+// txScopedPageSchema is cursorPaginatedSchema plus historyPruned, for one page
+// of a transaction's logs, token transfers or internal calls.
+func txScopedPageSchema(itemSchema map[string]any) map[string]any {
+	s := cursorPaginatedSchema(itemSchema)
+	s["properties"].(map[string]any)["historyPruned"] = map[string]any{"type": "boolean"}
+	return s
 }
 
 func offsetPaginatedSchema(itemSchema map[string]any) map[string]any {
