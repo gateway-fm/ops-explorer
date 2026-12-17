@@ -12,6 +12,7 @@ import { NewItemsNotice } from '../components/NewItemsNotice';
 import { StateMessage } from '../components/StateMessage';
 import { useAuth } from '../lib/auth';
 import { useImpersonation } from '../hooks/useImpersonation';
+import { useViewerScope } from '../lib/viewerIdentity';
 import { useDisclosedTransactions } from '../hooks/useDisclosedTransactions';
 import { grantLink, grantWindow, loadGrantBoundary, mergeTransactions } from './Transactions.disclosure';
 import type { DisclosedRow } from './Transactions.disclosure';
@@ -25,11 +26,12 @@ export function Transactions() {
   const { isAuthenticated, isLoading: authLoading, auth } = useAuth();
   const { isActive: viewingAs, restoring, token } = useImpersonation();
   const viewer = isAuthenticated ? auth.did : null;
+  const viewerScope = useViewerScope();
   const compose = !authLoading && isAuthenticated && !viewingAs && !restoring;
 
   // Main transactions query — no auto-refetch
   const { data, isLoading, error } = useQuery({
-    queryKey: ['transactions', page, pageSize, viewer, token],
+    queryKey: ['transactions', page, pageSize, viewerScope],
     queryFn: ({ signal }) => api.getTransactionsPaginated(page, pageSize, signal),
   });
 
@@ -46,7 +48,7 @@ export function Transactions() {
   const disclosed = useDisclosedTransactions(compose, viewer, page, window, page > 1 ? {
     page: page - 1,
     load: (beforePage, signal) => loadGrantBoundary(beforePage, async (previousPage, signal) => {
-      const key = ['transactions', previousPage, pageSize, viewer, token];
+      const key = ['transactions', previousPage, pageSize, viewerScope];
       // Reuse the ordinary pages already displayed in this viewer's scope.
       // The lookup only runs when grants actually need a page boundary.
       const cached = queryClient.getQueryData<OffsetPaginatedResponse<Transaction>>(key);
@@ -69,7 +71,7 @@ export function Transactions() {
   // indexer provider (where /transactions.total is page-local), since
   // it only relies on the ordered list itself.
   const { data: livePage } = useQuery({
-    queryKey: ['transactions-live', pageSize, viewer, token],
+    queryKey: ['transactions-live', pageSize, viewerScope],
     queryFn: ({ signal }) => api.getTransactionsPaginated(1, pageSize, signal),
     refetchInterval: page === 1 ? 3000 : false,
     enabled: page === 1,

@@ -3,15 +3,17 @@ import { api } from '../lib/api';
 import type { ChainStatField, ChainStats } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useImpersonation } from './useImpersonation';
+import { useViewerScope } from '../lib/viewerIdentity';
 
 export function useChainStats(enabled = true, refetchInterval?: number) {
   const { auth, isLoading } = useAuth();
   const { session, restoring } = useImpersonation();
+  const viewerScope = useViewerScope();
 
   return useQuery({
     queryKey: restoring
       ? ['stats', 'pending-view-as']
-      : ['stats', auth.did, auth.expiresAt, session?.targetDID, session?.orgID, session?.expiresAt.getTime()],
+      : ['stats', viewerScope, auth.expiresAt, session?.orgID, session?.expiresAt.getTime()],
     queryFn: ({ signal }) => api.getStats(session?.token ?? null, signal),
     enabled: enabled && !isLoading && !restoring,
     staleTime: 30_000,
