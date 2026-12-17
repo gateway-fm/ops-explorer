@@ -40,7 +40,7 @@ type OAuthTokenResponse struct {
 	ExpiresIn    int    `json:"expires_in"`
 }
 
-// RefreshResponse is the response from POST /api/v1/refresh.
+// RefreshResponse is the response from POST /oauth/refresh.
 // The server rotates the refresh token on every call, so both tokens must be
 // stored — the old refresh token is immediately revoked.
 type RefreshResponse struct {
@@ -57,10 +57,19 @@ type OAuthErrorResponse struct {
 
 type AuthStatus struct {
 	// Enabled reports that SSO login is available on this explorer.
-	Enabled       bool   `json:"enabled"`
-	Authenticated bool   `json:"authenticated"`
-	DID           string `json:"did,omitempty"`
-	ExpiresAt     int64  `json:"expires_at,omitempty"`
+	Enabled             bool   `json:"enabled"`
+	Authenticated       bool   `json:"authenticated"`
+	DID                 string `json:"did,omitempty"`
+	ExpiresAt           int64  `json:"expires_at,omitempty"`
+	WalletManagementURL string `json:"wallet_management_url,omitempty"`
+}
+
+func (c *SSOClient) WalletManagementURL() string {
+	u, err := url.Parse(c.privacyProxyPublicURL)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return ""
+	}
+	return u.JoinPath("oauth", "wallet-management").String()
 }
 
 const (
@@ -190,6 +199,9 @@ func (c *SSOClient) ExchangeCode(ctx context.Context, code string) (*OAuthTokenR
 	if err := json.Unmarshal(body, &result); err != nil {
 		return nil, fmt.Errorf("failed to decode response: %w", err)
 	}
+	if !isExplorerReadToken(result.AccessToken) || (result.RefreshToken != "" && !isExplorerReadToken(result.RefreshToken)) {
+		return nil, fmt.Errorf("OPS returned a token outside the Explorer scope")
+	}
 
 	return &result, nil
 }
@@ -202,7 +214,7 @@ func (c *SSOClient) ExchangeCode(ctx context.Context, code string) (*OAuthTokenR
 // banned). The caller should clear all auth cookies and treat the user as
 // logged out.
 func (c *SSOClient) RefreshTokens(ctx context.Context, refreshToken string) (*RefreshResponse, error) {
-	refreshURL := fmt.Sprintf("%s/api/v1/refresh", c.privacyProxyURL)
+	refreshURL := fmt.Sprintf("%s/oauth/refresh", c.privacyProxyURL)
 
 	body, err := json.Marshal(map[string]string{"refresh_token": refreshToken})
 	if err != nil {
@@ -237,6 +249,9 @@ func (c *SSOClient) RefreshTokens(ctx context.Context, refreshToken string) (*Re
 	var result RefreshResponse
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return nil, fmt.Errorf("failed to decode refresh response: %w", err)
+	}
+	if !isExplorerReadToken(result.AccessToken) || !isExplorerReadToken(result.RefreshToken) {
+		return nil, fmt.Errorf("OPS returned a token outside the Explorer scope")
 	}
 
 	return &result, nil

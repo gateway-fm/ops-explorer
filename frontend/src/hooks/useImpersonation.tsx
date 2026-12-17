@@ -53,6 +53,16 @@ export interface ImpersonationContextValue {
   start: (targetDID: string, orgID: string) => Promise<void>;
   /** Revoke + clear current session. Safe to call when no session. */
   stop: () => Promise<void>;
+  /**
+   * Ending View-as on logout takes two steps around the sign-out, because
+   * the BFF only revokes a session for the signed-in admin who started it.
+   * revokeForSignOut revokes the current session while the session cookie
+   * is still valid; it is best effort and never throws. clearForSignOut then
+   * drops the session locally (token, URL, banner) in the same update that
+   * signs the viewer out. Pending starts are cancelled as logout begins.
+   */
+  revokeForSignOut: () => Promise<void>;
+  clearForSignOut: () => void;
 }
 
 const ImpersonationContext = createContext<ImpersonationContextValue | undefined>(undefined);
@@ -89,10 +99,9 @@ function writeTokenToURL(token: string | null) {
 }
 
 /**
- * ImpersonationProvider wires the session into a React context. Mounting it
- * at the root (above Routes) is intentional — the ?as= URL param must be
- * read before any route component renders, because route components use the
- * fetch wrapper that needs the header.
+ * The provider reads ?as= on mount and restores the session in an effect.
+ * ViewerIdentitySync resets queries after the token is installed, since
+ * route requests can start before that effect runs.
  */
 export function ImpersonationProvider({ children }: { children: ReactNode }) {
   const [state, setSession] = useState<ImpersonationSession | 'restoring' | null>(
@@ -104,6 +113,7 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
   const expiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionTokenRef = useRef<string | null>(null);
   const restoreRequestRef = useRef<AbortController | null>(null);
+  const startControllerRef = useRef<AbortController | null>(null);
 
   const clearSession = useCallback(() => {
     sessionTokenRef.current = null;
@@ -118,26 +128,44 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const endLocally = useCallback(() => {
+    clearExpiryTimer();
+    restoreRequestRef.current?.abort();
+    clearSession();
+  }, [clearExpiryTimer, clearSession]);
+
+  const revoke = useCallback(async (token: string, opts: { silent?: boolean } = {}) => {
+    try {
+      await fetch(STOP_ENDPOINT(token), { method: 'DELETE', credentials: 'include' });
+    } catch (err) {
+      // Best-effort: revocation failure should not leave the UI stuck in
+      // view-as mode. The local session is cleared regardless.
+      if (!opts.silent) {
+        console.warn('impersonation: stop request failed', err);
+      }
+    }
+  }, []);
+
   const internalStop = useCallback(
     async (token: string | null, opts: { silent?: boolean } = {}) => {
       if (sessionTokenRef.current !== token) return;
-      clearExpiryTimer();
-      restoreRequestRef.current?.abort();
-      clearSession();
-      if (token) {
-        try {
-          await fetch(STOP_ENDPOINT(token), { method: 'DELETE', credentials: 'include' });
-        } catch (err) {
-          // Best-effort: revocation failure should not leave the UI stuck in
-          // view-as mode. We still clear the local session.
-          if (!opts.silent) {
-            console.warn('impersonation: stop request failed', err);
-          }
-        }
-      }
+      endLocally();
+      if (token) await revoke(token, opts);
     },
-    [clearExpiryTimer, clearSession]
+    [endLocally, revoke]
   );
+
+  const revokeForSignOut = useCallback(async () => {
+    const startController = startControllerRef.current ??= new AbortController();
+    startController.abort();
+    const token = sessionTokenRef.current;
+    if (token) await revoke(token);
+  }, [revoke]);
+
+  const clearForSignOut = useCallback(() => {
+    startControllerRef.current = null;
+    if (sessionTokenRef.current !== null) endLocally();
+  }, [endLocally]);
 
   const stop = useCallback(async () => {
     setError(null);
@@ -146,6 +174,8 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
 
   const start = useCallback(
     async (targetDID: string, orgID: string) => {
+      const { signal } = startControllerRef.current ??= new AbortController();
+      signal.throwIfAborted();
       if (sessionTokenRef.current) {
         const msg = 'Already viewing as another user — stop the current view-as session first.';
         setError(msg);
@@ -165,7 +195,9 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ target_did: targetDID, org_id: orgID }),
+        signal,
       });
+      signal.throwIfAborted();
       if (!resp.ok) {
         // Mirror the BFF response shape. 404 is "target not visible in this
         // org" (could be cross-org or simply nonexistent); 403 is "you don't
@@ -192,6 +224,7 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
         throw new Error(msg);
       }
       const data: StartResponse = await resp.json();
+      signal.throwIfAborted();
       const next: ImpersonationSession = {
         token: data.token,
         targetDID: data.target_did,
@@ -299,8 +332,10 @@ export function ImpersonationProvider({ children }: { children: ReactNode }) {
       error,
       start,
       stop,
+      revokeForSignOut,
+      clearForSignOut,
     }),
-    [session, restoring, error, start, stop]
+    [session, restoring, error, start, stop, revokeForSignOut, clearForSignOut]
   );
 
   return <ImpersonationContext.Provider value={value}>{children}</ImpersonationContext.Provider>;
