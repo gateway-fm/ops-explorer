@@ -23,20 +23,25 @@ func TestSSORejectsTokensWithoutExplorerScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacyToken := "e30." + base64.RawURLEncoding.EncodeToString(payload) + ".signature"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		json.NewEncoder(w).Encode(OAuthTokenResponse{
-			AccessToken:  legacyToken,
-			RefreshToken: scopedTestToken("refresh"),
-		})
-	}))
-	defer server.Close()
-	client := NewSSOClient(server.URL, server.URL, "explorer", "", "http://localhost/callback")
-
-	if _, err := client.ExchangeCode(t.Context(), "test-code"); err == nil {
-		t.Fatal("expected the code exchange to reject an unscoped token")
+	cases := map[string]OAuthTokenResponse{
+		"unscoped access token":  {AccessToken: legacyToken, RefreshToken: scopedTestToken("refresh")},
+		"unscoped refresh token": {AccessToken: scopedTestToken("access"), RefreshToken: legacyToken},
 	}
-	if _, err := client.RefreshTokens(t.Context(), scopedTestToken("previous")); err == nil {
-		t.Fatal("expected refresh to reject an unscoped token")
+	for name, tokens := range cases {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				json.NewEncoder(w).Encode(tokens)
+			}))
+			defer server.Close()
+			client := NewSSOClient(server.URL, server.URL, "explorer", "", "http://localhost/callback")
+
+			if _, err := client.ExchangeCode(t.Context(), "test-code"); err == nil {
+				t.Fatal("expected the code exchange to reject an unscoped token")
+			}
+			if _, err := client.RefreshTokens(t.Context(), scopedTestToken("previous")); err == nil {
+				t.Fatal("expected refresh to reject an unscoped token")
+			}
+		})
 	}
 }
 
