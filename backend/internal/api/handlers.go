@@ -1412,7 +1412,7 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if ReadErrorStatus(err) == http.StatusBadRequest {
 			log.Info("explorer read rejected", "what", "logs", "error", LogSafeError(err))
-			http.Error(w, "invalid logs query: set an address, a topic0 or a block range", http.StatusBadRequest)
+			http.Error(w, "invalid logs query", http.StatusBadRequest)
 			return
 		}
 		writeReadError(w, err, "logs")

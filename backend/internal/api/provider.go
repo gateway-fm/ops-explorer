@@ -394,10 +394,17 @@ type ContractCacheInvalidator interface {
 
 var errProviderNotFound = errors.New("provider resource not found")
 
-// errProviderBadRequest wraps a 400 from the Open Privacy Suite: the suite
-// rejected the read as invalid, so the explorer answers 400 too. The wrapped
-// detail is for the server log only.
-var errProviderBadRequest = errors.New("provider rejected the request")
+// errProviderBadRequest marks a read rejected by the Open Privacy Suite.
+var errProviderBadRequest = errors.New("invalid request")
+
+// Keep the suite's response out of Error(), since some handlers print it
+// directly to the caller. LogSafeError adds the bounded detail to server logs.
+type providerBadRequestError struct {
+	detail []byte
+}
+
+func (*providerBadRequestError) Error() string { return errProviderBadRequest.Error() }
+func (*providerBadRequestError) Unwrap() error { return errProviderBadRequest }
 
 // CallerScoped marks ProxyDataProvider as caller-scoped. It sets a per-caller
 // Authorization bearer from request context (see doRequest), so its responses
@@ -444,7 +451,7 @@ func (p *ProxyDataProvider) doRequest(ctx context.Context, method, path string, 
 	}
 	if resp.StatusCode == http.StatusBadRequest {
 		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("%w: status 400: %s", errProviderBadRequest, string(bodyBytes))
+		return &providerBadRequestError{detail: bodyBytes}
 	}
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
