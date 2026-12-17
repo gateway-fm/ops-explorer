@@ -18,6 +18,14 @@ vi.mock('../lib/api', () => ({
   },
 }));
 
+vi.mock('../lib/auth', () => ({
+  useAuth: () => ({ auth: { did: null, expiresAt: null }, isLoading: false }),
+}));
+
+vi.mock('../hooks/useImpersonation', () => ({
+  useImpersonation: () => ({ session: null }),
+}));
+
 // recharts renders nothing meaningful in happy-dom (no layout); stub it so the
 // standalone render doesn't warn/throw on a zero-size ResponsiveContainer.
 vi.mock('recharts', () => {
@@ -74,5 +82,16 @@ describe('Stats (privacy gate)', () => {
     renderPage();
     await waitFor(() => expect(mockGetChartLine).toHaveBeenCalled());
     expect(screen.queryByText(/not available in this deployment/i)).not.toBeInTheDocument();
+  });
+
+  it('distinguishes a partial response from real zero counts', async () => {
+    setPrivacy(false);
+    mockGetStats.mockResolvedValue({
+      totalBlocks: 5, totalTransactions: 0, totalAddresses: 0, avgBlockTime: 2,
+      unavailable: ['totalTransactions'],
+    });
+    renderPage();
+    expect(await screen.findByText('Unavailable')).toBeInTheDocument();
+    expect(screen.getByText('0')).toBeInTheDocument();
   });
 });

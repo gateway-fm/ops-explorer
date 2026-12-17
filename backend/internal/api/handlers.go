@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,46 +27,92 @@ const sourcifyAPIBase = "https://sourcify.dev/server"
 
 const defaultLimit = 25
 
-func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
-	stats, err := s.provider.GetChainStats(r.Context())
-	if err != nil {
-		// Return minimal stats rather than failing — privacyEnabled must still be
-		// set correctly so the frontend shows the login button even when the
-		// explorer data store is unavailable.
-		stats = &types.ChainStats{}
-	}
-	stats.PrivacyEnabled = s.privacyClient != nil
+// statsTimeout caps the privacy proxy and node calls of GET /api/stats in
+// privacy mode. It is a safety net against a hung call, not a performance
+// target: slow but working calls are waited for, so large chains on modest
+// hardware still show their numbers, and the stats card loads on its own, so
+// nothing else on the page waits for it. The two calls run concurrently under
+// the same cap. It must stay above the privacy proxy's own stats cap (5 s).
+// A variable only so tests can shorten it.
+var statsTimeout = 6 * time.Second
 
+// publicChainFacts is the result of publicChainFactsFromRPC.
+type publicChainFacts struct {
+	totalBlocks  int64
+	avgBlockTime float64
+	ok           bool
+}
+
+func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
+	privacyEnabled := s.privacyClient != nil
+	ctx := r.Context()
 	// In privacy mode, totalTransactions / totalAddresses flow through from
 	// the privacy proxy (RBAC-scoped per caller). totalBlocks and
 	// avgBlockTime are public chain-level facts, so we pull them straight
-	// from the node via RPC instead of relying on the proxy's view.
-	if stats.PrivacyEnabled && s.rpc != nil {
-		if total, avg, ok := publicChainFactsFromRPC(r.Context(), s.rpc); ok {
-			stats.TotalBlocks = total
-			if avg > 0 {
-				stats.AvgBlockTime = avg
+	// from the node via RPC instead of relying on the proxy's view. The two
+	// calls are independent and run concurrently.
+	var rpcFacts chan publicChainFacts
+	if privacyEnabled {
+		w.Header().Set("Cache-Control", "private, no-store")
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, statsTimeout)
+		defer cancel()
+		if s.rpc != nil {
+			rpcFacts = make(chan publicChainFacts, 1)
+			rpcCtx := ctx
+			go func() {
+				total, avg, ok := publicChainFactsFromRPC(rpcCtx, s.rpc)
+				rpcFacts <- publicChainFacts{totalBlocks: total, avgBlockTime: avg, ok: ok}
+			}()
+		}
+	}
+	upstream, err := s.provider.GetChainStats(ctx)
+	var stats types.ChainStats
+	if err != nil || upstream == nil {
+		stats.Unavailable = types.ChainStatFields()
+	} else {
+		stats = *upstream
+		stats.Unavailable = slices.Clone(upstream.Unavailable)
+	}
+	stats.PrivacyEnabled = privacyEnabled
+	if privacyEnabled {
+		suppressed := []string{"totalTokens"}
+		if _, viewingAs := ImpersonationFromContext(ctx); viewingAs {
+			// Older proxies can return totals for the target across organizations.
+			suppressed = append(suppressed, "totalTransactions", "totalAddresses")
+		}
+		for _, field := range suppressed {
+			if !slices.Contains(stats.Unavailable, field) {
+				stats.Unavailable = append(stats.Unavailable, field)
 			}
 		}
 	}
+
+	if rpcFacts != nil {
+		if facts := <-rpcFacts; facts.ok {
+			stats.TotalBlocks = facts.totalBlocks
+			if facts.avgBlockTime > 0 {
+				stats.AvgBlockTime = facts.avgBlockTime
+			}
+			stats.Unavailable = slices.DeleteFunc(stats.Unavailable, func(field string) bool {
+				return field == "totalBlocks" || (field == "avgBlockTime" && facts.avgBlockTime > 0)
+			})
+		}
+	}
+	stats.ZeroUnavailable()
 	writeJSON(w, stats)
 }
 
-// publicChainFactsFromRPC returns chain-height-based stats that the
-// privacy proxy's /explorer/stats endpoint may not surface usefully.
-// Calls go through the same privacy proxy (its RPC forwarder), so the
-// proxy still applies its group policy on a per-method basis. If any
-// call is denied or the sample is implausible, ok=false and the caller
-// leaves both upstream fields untouched (all-or-nothing).
-//
-// Genesis (block 0) is deliberately excluded — dev chains (anvil,
-// hardhat) frequently leave its timestamp at 0, which would otherwise
-// turn the average into (now-0)/N — a wildly wrong number.
 const (
 	avgBlockSampleSize uint64  = 100
 	avgBlockTimeMaxSec float64 = 3600 // 1h/block is the upper sanity bound
 )
 
+// publicChainFactsFromRPC returns chain height and, when there is a usable
+// timestamp sample, average block time. The privacy proxy applies its group
+// policy to each RPC method. A failed RPC call leaves both upstream fields
+// untouched. An implausible or insufficient sample replaces only the height.
+// The sample excludes genesis, whose timestamp can be zero on dev chains.
 func publicChainFactsFromRPC(ctx context.Context, c *rpc.Client) (totalBlocks int64, avgBlockTime float64, ok bool) {
 	latest, err := c.BlockNumber(ctx)
 	if err != nil {
@@ -591,13 +638,22 @@ func (s *Server) handleGetTransactionTransfers(w http.ResponseWriter, r *http.Re
 		hash = "0x" + hash
 	}
 
-	transfers, err := s.provider.GetTransfersByTransaction(r.Context(), hash)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := TxScopedPageParams(r)
+	transfers, next, err := s.provider.GetTransfersByTransactionPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		http.Error(w, err.Error(), TxScopedPageStatus(err))
 		return
 	}
 
-	writeJSON(w, transfers)
+	if transfers == nil {
+		transfers = []types.TokenTransfer{}
+	}
+
+	page := cursorPage(transfers, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request) {
@@ -606,9 +662,12 @@ func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request
 		hash = "0x" + hash
 	}
 
-	logs, err := s.provider.GetLogsByTransaction(r.Context(), hash)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := TxScopedPageParams(r)
+	logs, next, err := s.provider.GetLogsByTransactionPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		http.Error(w, err.Error(), TxScopedPageStatus(err))
 		return
 	}
 
@@ -616,7 +675,9 @@ func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request
 		logs = []types.Log{}
 	}
 
-	writeJSON(w, logs)
+	page := cursorPage(logs, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 func (s *Server) handleGetAccounts(w http.ResponseWriter, r *http.Request) {
@@ -1210,9 +1271,12 @@ func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.
 		hash = "0x" + hash
 	}
 
-	internalTxs, err := s.provider.GetInternalTransactionsByTx(r.Context(), hash)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := TxScopedPageParams(r)
+	internalTxs, next, err := s.provider.GetInternalTransactionsByTxPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		http.Error(w, err.Error(), TxScopedPageStatus(err))
 		return
 	}
 
@@ -1220,7 +1284,9 @@ func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.
 		internalTxs = []types.InternalTransaction{}
 	}
 
-	writeJSON(w, internalTxs)
+	page := cursorPage(internalTxs, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 func (s *Server) handleGetAddressInternalTxs(w http.ResponseWriter, r *http.Request) {

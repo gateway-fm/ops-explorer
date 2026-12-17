@@ -23,9 +23,9 @@ export function Transactions() {
   const pageSize = 25;
   const queryClient = useQueryClient();
   const { isAuthenticated, isLoading: authLoading, auth } = useAuth();
-  const { isActive: viewingAs, token } = useImpersonation();
+  const { isActive: viewingAs, restoring, token } = useImpersonation();
   const viewer = isAuthenticated ? auth.did : null;
-  const compose = !authLoading && isAuthenticated && !viewingAs && !searchParams.has('as');
+  const compose = !authLoading && isAuthenticated && !viewingAs && !restoring;
 
   // Main transactions query — no auto-refetch
   const { data, isLoading, error } = useQuery({

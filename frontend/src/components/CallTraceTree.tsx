@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, AlertTriangle } from 'lucide-react';
 import type { Transaction, InternalTransaction } from '../lib/api';
 import { buildTree, type TraceNode } from '../lib/callTrace';
@@ -120,16 +120,23 @@ function TraceRow({ node }: { node: TraceNode }) {
   );
 }
 
-export function CallTraceTree({ tx, internalTxs }: { tx: Transaction; internalTxs: InternalTransaction[] }) {
+// The calls read so far, as a tree; `more` loads the next page of calls.
+export function CallTraceTree({ tx, internalTxs, more, countLabel }: {
+  tx: Transaction;
+  internalTxs: InternalTransaction[];
+  more?: ReactNode;
+  countLabel?: string;
+}) {
   const [raw, setRaw] = useState(false);
   const root = useMemo(() => buildTree(tx, internalTxs), [tx, internalTxs]);
+  const count = countLabel ?? String(internalTxs.length);
 
   return (
     <div className="card">
       <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-100">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium text-neutral-700">Call Trace</span>
-          <span className="text-xs text-neutral-400">({internalTxs.length} internal {internalTxs.length === 1 ? 'call' : 'calls'})</span>
+          <span className="text-xs text-neutral-400">({count} internal {count === '1' ? 'call' : 'calls'})</span>
         </div>
         <button
           onClick={() => setRaw((r) => !r)}
@@ -144,8 +151,9 @@ export function CallTraceTree({ tx, internalTxs }: { tx: Transaction; internalTx
           <pre className="whitespace-pre-wrap break-all">{JSON.stringify(internalTxs, null, 2)}</pre>
         </div>
       ) : (
-        <div className="py-1">
+        <div className="py-1 flex flex-col">
           <TraceRow node={root} />
+          <div className="px-3 py-2 empty:hidden">{more}</div>
         </div>
       )}
     </div>
