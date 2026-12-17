@@ -47,10 +47,10 @@ type Server struct {
 	// JWKS (A-2). nil unless SSO_JWKS_URL is configured; when nil, GetAuthDID
 	// falls back to display-only ExtractClaims. The impersonation caller-DID
 	// binding requires this to be non-nil (the JWKS-required path).
-	jwtVerifier          *auth.Verifier
-	port                 int
-	router               *chi.Mux
-	etherscanResults     sync.Map // guid -> *etherscanVerifyResult
+	jwtVerifier      *auth.Verifier
+	port             int
+	router           *chi.Mux
+	etherscanResults sync.Map // guid -> *etherscanVerifyResult
 
 	// draining is flipped to true when graceful shutdown begins (SIGTERM →
 	// ctx cancel in Start). While true, the readiness probe reports 503 so
@@ -470,15 +470,7 @@ func (s *Server) setupRoutes() {
 			r.Get("/grant/{grantId}/activity", s.handleGetGrantActivityLogs)
 		})
 
-		s.router.Route("/api/eth", func(r chi.Router) {
-			// A-1: CSRF-protect the eth-link writes (POST challenge/verify,
-			// DELETE address). Method-gated, so GET /addresses passes through.
-			r.Use(s.csrfProtect)
-			r.Get("/addresses", s.handleGetLinkedAddresses)
-			r.Post("/link/challenge", s.handleCreateLinkChallenge)
-			r.Post("/link/verify", s.handleVerifyLink)
-			r.Delete("/addresses/{address}", s.handleUnlinkAddress)
-		})
+		s.router.Get("/api/eth/addresses", s.handleGetLinkedAddresses)
 	}
 }
 
@@ -540,12 +532,9 @@ func (s *Server) setupAPIRoutes(r chi.Router) {
 		r.Get("/transfers", s.handleGetAddressTransfers)
 		r.Get("/contract", s.handleGetContract)
 		r.Get("/contract/uml", s.handleGetContractUML)
-		// A-1: CSRF-protect the ABI write. In privacy mode this forwards to
-		// privacy-proxy (not the local DB — see P-2 audit correction), but it is
-		// still a cookie-authed state-changing call, so it needs the
-		// Origin/Referer check. csrfProtect is method-gated and a no-op when no
-		// allowlist is configured (standalone).
-		r.With(s.csrfProtect).Post("/abi", s.handleUpdateContractABI)
+		if !s.inPrivacyMode() {
+			r.With(s.csrfProtect).Post("/abi", s.handleUpdateContractABI)
+		}
 		r.Get("/internal", s.handleGetAddressInternalTxs)
 		r.Get("/logs", s.handleGetAddressLogs)
 		r.Get("/balances", s.handleGetAddressTokenBalances)

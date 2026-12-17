@@ -793,8 +793,8 @@ func (p *ProxyDataProvider) SearchSuggestions(ctx context.Context, query string,
 	return s, err
 }
 
-func (p *ProxyDataProvider) IndexBlock(ctx context.Context, number uint64) error {
-	return p.doRequest(ctx, "POST", fmt.Sprintf("/api/v1/explorer/index/block/%d", number), nil, nil)
+func (p *ProxyDataProvider) IndexBlock(context.Context, uint64) error {
+	return errors.New("on-demand indexing is unavailable in privacy mode")
 }
 
 func (p *ProxyDataProvider) VerifyContract(ctx context.Context, address string, name string, compilerVersion string, optimizationUsed bool, sourceCode string, abi json.RawMessage, evmVersion string, licenseType string, constructorArgs string, optimizationRuns int) error {

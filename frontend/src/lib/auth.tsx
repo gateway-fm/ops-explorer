@@ -6,6 +6,7 @@ interface AuthState {
   authenticated: boolean;
   did: string | null;
   expiresAt: number | null;
+  walletManagementUrl?: string;
 }
 
 interface AuthContextType {
@@ -39,6 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         authenticated: status.authenticated,
         did: status.did || null,
         expiresAt: status.expires_at || null,
+        walletManagementUrl: status.wallet_management_url,
       });
     } catch {
       setAuth({ authenticated: false, did: null, expiresAt: null });

@@ -168,6 +168,9 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	status.Authenticated = true
 	status.DID = claims.GetDID()
 	status.ExpiresAt = claims.ExpiresAt
+	if s.ssoClient != nil {
+		status.WalletManagementURL = s.ssoClient.WalletManagementURL()
+	}
 
 	writeJSON(w, status)
 }

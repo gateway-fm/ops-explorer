@@ -1,32 +1,17 @@
-import { useState, useCallback } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ShieldCheck,
   Info,
   Wallet,
-  Trash2,
   Loader2,
   AlertTriangle,
   Copy,
   Check,
-  LinkIcon,
 } from 'lucide-react';
-import { useQueryClient } from '@tanstack/react-query';
-import { api, type LinkedAddress } from '../lib/api';
-import { useLinkedAddresses, LINKED_ADDRESSES_QUERY_KEY } from '../hooks/useLinkedAddresses';
+import type { LinkedAddress } from '../lib/api';
+import { useLinkedAddresses } from '../hooks/useLinkedAddresses';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
-
-// MetaMask provider interface for wallet interactions
-interface MetaMaskProvider {
-  request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
-  isMetaMask?: boolean;
-}
-
-function getMetaMask(): MetaMaskProvider | null {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const eth = (window as any).ethereum;
-  return eth && typeof eth.request === 'function' ? eth : null;
-}
 
 function truncateAddress(address: string): string {
   if (!address) return '';
@@ -63,17 +48,8 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-function AddressRow({
-  addr,
-  onUnlink,
-  unlinking,
-}: {
-  addr: LinkedAddress;
-  onUnlink: (address: string) => void;
-  unlinking: string | null;
-}) {
+function AddressRow({ addr }: { addr: LinkedAddress }) {
   const isUser = addr.link_type === 'user';
-  const isUnlinking = unlinking === addr.address.toLowerCase();
 
   return (
     <tr>
@@ -132,29 +108,6 @@ function AddressRow({
           {new Date(addr.verified_at).toLocaleDateString()}
         </span>
       </td>
-      <td className="text-right">
-        {/* Only allow unlinking user-verified addresses. System-linked addresses
-            are managed by the proxy and should not be user-removable. */}
-        {isUser && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                onClick={() => onUnlink(addr.address)}
-                disabled={isUnlinking}
-                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-error-600 hover:bg-error-50 rounded-lg transition-colors disabled:opacity-50"
-              >
-                {isUnlinking ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Trash2 className="w-3.5 h-3.5" />
-                )}
-                Unlink
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>Remove this address from your account</TooltipContent>
-          </Tooltip>
-        )}
-      </td>
     </tr>
   );
 }
@@ -162,104 +115,6 @@ function AddressRow({
 export function LinkedAddresses() {
   const { addresses, userAddresses, systemAddresses, isLoading, error, enabled } =
     useLinkedAddresses();
-  const queryClient = useQueryClient();
-
-  const [linking, setLinking] = useState(false);
-  const [linkError, setLinkError] = useState<string | null>(null);
-  const [unlinking, setUnlinking] = useState<string | null>(null);
-  const [confirmUnlink, setConfirmUnlink] = useState<string | null>(null);
-
-  const handleLink = useCallback(async () => {
-    setLinkError(null);
-    setLinking(true);
-
-    try {
-      const ethereum = getMetaMask();
-      if (!ethereum) {
-        setLinkError('MetaMask is not installed. Please install MetaMask to link your wallet.');
-        return;
-      }
-
-      // Step 1: Request accounts from MetaMask
-      let accounts: string[];
-      try {
-        accounts = (await ethereum.request({
-          method: 'eth_requestAccounts',
-        })) as string[];
-      } catch {
-        // User rejected the connection request or MetaMask error
-        setLinkError('Wallet connection was rejected. Please try again.');
-        return;
-      }
-
-      if (!accounts || accounts.length === 0) {
-        setLinkError('No accounts available in MetaMask.');
-        return;
-      }
-
-      const signerAddress = accounts[0];
-
-      // Step 2: Get challenge from server
-      const challenge = await api.eth.createLinkChallenge();
-
-      // Step 3: Sign the challenge message with MetaMask
-      let signature: string;
-      try {
-        signature = (await ethereum.request({
-          method: 'personal_sign',
-          params: [challenge.message, signerAddress],
-        })) as string;
-      } catch {
-        // User rejected the signing request
-        setLinkError('Signature was rejected. Please try again.');
-        return;
-      }
-
-      // SECURITY: Verify the address we send to the server matches what MetaMask
-      // actually signed from. The signerAddress comes from eth_requestAccounts
-      // (controlled by MetaMask), and it's the same address passed to personal_sign.
-      // The server will independently recover the signer from the signature and verify
-      // it matches the address in the request body. This prevents a malicious script
-      // from substituting a different address after signing.
-      await api.eth.verifyLink(challenge.nonce, signerAddress, signature);
-
-      // Step 4: Invalidate cache to refetch
-      await queryClient.invalidateQueries({ queryKey: LINKED_ADDRESSES_QUERY_KEY });
-    } catch (err) {
-      // Generic error from server communication
-      setLinkError(
-        err instanceof Error ? err.message : 'Failed to link wallet. Please try again.'
-      );
-    } finally {
-      setLinking(false);
-    }
-  }, [queryClient]);
-
-  const handleUnlink = useCallback(
-    async (address: string) => {
-      // Require confirmation
-      if (confirmUnlink !== address) {
-        setConfirmUnlink(address);
-        return;
-      }
-
-      setConfirmUnlink(null);
-      setUnlinking(address.toLowerCase());
-
-      try {
-        await api.eth.unlinkAddress(address);
-        await queryClient.invalidateQueries({ queryKey: LINKED_ADDRESSES_QUERY_KEY });
-      } catch (err) {
-        setLinkError(
-          err instanceof Error ? err.message : 'Failed to unlink address. Please try again.'
-        );
-      } finally {
-        setUnlinking(null);
-      }
-    },
-    [confirmUnlink, queryClient]
-  );
-
   if (!enabled) return null;
 
   if (isLoading) {
@@ -293,60 +148,14 @@ export function LinkedAddresses() {
             Linked Addresses ({addresses.length})
           </h3>
         </div>
-        <button
-          onClick={handleLink}
-          disabled={linking}
-          className="btn-primary text-xs px-3 py-1.5 flex items-center gap-1.5"
-        >
-          {linking ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <LinkIcon className="w-3.5 h-3.5" />
-          )}
-          Link wallet
-        </button>
       </div>
-
-      {linkError && (
-        <div className="px-4 py-2 bg-error-50 border-b border-error-200 flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 text-error-600 shrink-0" />
-          <span className="text-xs text-error-700">{linkError}</span>
-          <button
-            onClick={() => setLinkError(null)}
-            className="ml-auto text-xs text-error-600 hover:text-error-800 font-medium"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {confirmUnlink && (
-        <div className="px-4 py-2 bg-warning-50 border-b border-warning-200 flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 text-warning-600 shrink-0" />
-          <span className="text-xs text-warning-700">
-            Are you sure you want to unlink {truncateAddress(confirmUnlink)}?
-          </span>
-          <button
-            onClick={() => handleUnlink(confirmUnlink)}
-            className="ml-auto text-xs text-error-600 hover:text-error-800 font-medium"
-          >
-            Confirm
-          </button>
-          <button
-            onClick={() => setConfirmUnlink(null)}
-            className="text-xs text-neutral-600 hover:text-neutral-800 font-medium"
-          >
-            Cancel
-          </button>
-        </div>
-      )}
 
       {addresses.length === 0 ? (
         <div className="empty-state py-8">
           <Wallet className="w-12 h-12 mx-auto mb-4 text-neutral-300" />
           <p className="text-neutral-500 text-sm">No linked addresses.</p>
           <p className="text-neutral-400 text-xs mt-1">
-            Link your wallet to see your transactions filtered to your activity.
+            Manage wallets from the OPS account menu.
           </p>
         </div>
       ) : (
@@ -364,7 +173,6 @@ export function LinkedAddresses() {
                     <th>Address</th>
                     <th className="hidden md:table-cell">Type</th>
                     <th className="hidden sm:table-cell">Linked</th>
-                    <th className="text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -372,8 +180,6 @@ export function LinkedAddresses() {
                     <AddressRow
                       key={addr.address}
                       addr={addr}
-                      onUnlink={handleUnlink}
-                      unlinking={unlinking}
                     />
                   ))}
                 </tbody>
@@ -403,7 +209,6 @@ export function LinkedAddresses() {
                     <th>Address</th>
                     <th className="hidden md:table-cell">Type</th>
                     <th className="hidden sm:table-cell">Linked</th>
-                    <th className="text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -411,8 +216,6 @@ export function LinkedAddresses() {
                     <AddressRow
                       key={addr.address}
                       addr={addr}
-                      onUnlink={handleUnlink}
-                      unlinking={unlinking}
                     />
                   ))}
                 </tbody>
