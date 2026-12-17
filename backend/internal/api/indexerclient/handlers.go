@@ -43,7 +43,7 @@ func (p *Provider) GetBlock(ctx context.Context, number uint64) (*types.Block, e
 		if isNotFound(err) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, asHistoryPruned(err)
 	}
 	return mapBlock(resp), nil
 }
@@ -56,7 +56,7 @@ func (p *Provider) GetBlockByHash(ctx context.Context, hash string) (*types.Bloc
 		if isNotFound(err) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, asHistoryPruned(err)
 	}
 	return mapBlock(resp), nil
 }
@@ -95,7 +95,7 @@ func (p *Provider) GetTransaction(ctx context.Context, hash string) (*types.Tran
 		if isNotFound(err) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, asHistoryPruned(err)
 	}
 	tx := mapTransaction(resp)
 	if tx != nil {
@@ -140,7 +140,7 @@ func (p *Provider) GetTransactionsByBlock(ctx context.Context, blockNumber uint6
 	}
 	resp, err := p.client.ListTransactions(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, asHistoryPruned(err)
 	}
 	return mapTransactions(resp.GetTransactions()), nil
 }

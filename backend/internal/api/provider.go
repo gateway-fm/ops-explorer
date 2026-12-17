@@ -266,7 +266,7 @@ func (p *DirectDBProvider) GetGasPrices(ctx context.Context, numBlocks int) (*ui
 // ----- Admin / indexer triggers: not supported in this mode. -----
 
 func (p *DirectDBProvider) IndexBlock(ctx context.Context, number uint64) error {
-	return fmt.Errorf("block-explorer does not own the indexer; trigger re-index via chain-indexer")
+	return fmt.Errorf("%w: block-explorer does not own the indexer; trigger re-index via chain-indexer", ErrOnDemandIndexingUnavailable)
 }
 func (p *DirectDBProvider) BackfillDailyStats(ctx context.Context) error {
 	return fmt.Errorf("daily-stats backfill is owned by chain-indexer")
