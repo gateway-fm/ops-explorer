@@ -5,6 +5,7 @@ interface AuthState {
   authenticated: boolean;
   did: string | null;
   expiresAt: number | null;
+  walletManagementUrl?: string;
 }
 
 /** Work that has to happen when the viewer logs out (e.g. ending View-as). */
@@ -46,6 +47,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         authenticated: status.authenticated,
         did: status.did || null,
         expiresAt: status.expires_at || null,
+        walletManagementUrl: status.wallet_management_url,
       });
     } catch {
       setAuth({ authenticated: false, did: null, expiresAt: null });

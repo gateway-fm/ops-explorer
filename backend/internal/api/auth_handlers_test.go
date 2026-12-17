@@ -79,7 +79,7 @@ func TestHandleAuthLogin_DefaultReturnURL(t *testing.T) {
 // signature is fine.
 func makeTestJWT(sub string, exp time.Time) string {
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
-	claims := fmt.Sprintf(`{"sub":%q,"exp":%d,"iat":%d}`, sub, exp.Unix(), time.Now().Unix())
+	claims := fmt.Sprintf(`{"sub":%q,"exp":%d,"iat":%d,"aud":["ops:explorer:read"]}`, sub, exp.Unix(), time.Now().Unix())
 	payload := base64.RawURLEncoding.EncodeToString([]byte(claims))
 	return header + "." + payload + ".fakesig"
 }
@@ -95,7 +95,7 @@ func findCookie(resp *http.Response, name string) *http.Cookie {
 }
 
 // newMockTokenServer returns an httptest.Server that serves both /oauth/token
-// and /api/v1/refresh. The accessToken and refreshToken fields control what
+// and /oauth/refresh. The accessToken and refreshToken fields control what
 // tokens are returned.
 func newMockTokenServer(accessToken, refreshToken string) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -108,10 +108,10 @@ func newMockTokenServer(accessToken, refreshToken string) *httptest.Server {
 				TokenType:    "Bearer",
 				ExpiresIn:    300,
 			})
-		case "/api/v1/refresh":
+		case "/oauth/refresh":
 			json.NewEncoder(w).Encode(auth.RefreshResponse{
-				AccessToken:  "refreshed-access",
-				RefreshToken: "refreshed-refresh",
+				AccessToken:  makeTestJWT("did:example:refreshed", time.Now().Add(time.Hour)),
+				RefreshToken: makeTestJWT("did:example:refreshed", time.Now().Add(2*time.Hour)),
 				TokenType:    "Bearer",
 				ExpiresIn:    300,
 			})
@@ -122,7 +122,9 @@ func newMockTokenServer(accessToken, refreshToken string) *httptest.Server {
 }
 
 func TestHandleAuthCallback_SetsBothCookies(t *testing.T) {
-	mockSrv := newMockTokenServer("access-tok", "refresh-tok")
+	accessToken := makeTestJWT("did:example:access-tok", time.Now().Add(time.Hour))
+	refreshToken := makeTestJWT("did:example:refresh-tok", time.Now().Add(time.Hour))
+	mockSrv := newMockTokenServer(accessToken, refreshToken)
 	defer mockSrv.Close()
 
 	ssoClient := auth.NewSSOClient(mockSrv.URL, mockSrv.URL, "client-id", "", "http://redirect")
@@ -145,14 +147,14 @@ func TestHandleAuthCallback_SetsBothCookies(t *testing.T) {
 	if authCookie == nil {
 		t.Fatal("expected auth cookie to be set")
 	}
-	if authCookie.Value != "access-tok" {
-		t.Fatalf("auth cookie value = %q, want %q", authCookie.Value, "access-tok")
+	if authCookie.Value != accessToken {
+		t.Fatalf("auth cookie value = %q, want %q", authCookie.Value, accessToken)
 	}
 	if refreshCookie == nil {
 		t.Fatal("expected refresh cookie to be set")
 	}
-	if refreshCookie.Value != "refresh-tok" {
-		t.Fatalf("refresh cookie value = %q, want %q", refreshCookie.Value, "refresh-tok")
+	if refreshCookie.Value != refreshToken {
+		t.Fatalf("refresh cookie value = %q, want %q", refreshCookie.Value, refreshToken)
 	}
 	if refreshCookie.MaxAge != RefreshCookieMaxAge {
 		t.Fatalf("refresh cookie MaxAge = %d, want %d", refreshCookie.MaxAge, RefreshCookieMaxAge)
@@ -160,8 +162,9 @@ func TestHandleAuthCallback_SetsBothCookies(t *testing.T) {
 }
 
 func TestHandleAuthCallback_NoRefreshToken(t *testing.T) {
+	accessToken := makeTestJWT("did:example:access-tok", time.Now().Add(time.Hour))
 	// Server returns empty refresh token.
-	mockSrv := newMockTokenServer("access-tok", "")
+	mockSrv := newMockTokenServer(accessToken, "")
 	defer mockSrv.Close()
 
 	ssoClient := auth.NewSSOClient(mockSrv.URL, mockSrv.URL, "client-id", "", "http://redirect")
@@ -283,14 +286,16 @@ func TestRefreshAuthMiddleware_ExpiredToken(t *testing.T) {
 }
 
 func TestRefreshAuthMiddleware_NearExpiry_Success(t *testing.T) {
+	newAccess := makeTestJWT("did:example:new-access", time.Now().Add(time.Hour))
+	newRefresh := makeTestJWT("did:example:new-refresh", time.Now().Add(time.Hour))
 	// Token expires in 3 minutes — within the 5-minute threshold.
 	jwt := makeTestJWT("did:example:user", time.Now().Add(3*time.Minute))
 
 	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(auth.RefreshResponse{
-			AccessToken:  "new-access",
-			RefreshToken: "new-refresh",
+			AccessToken:  newAccess,
+			RefreshToken: newRefresh,
 			TokenType:    "Bearer",
 			ExpiresIn:    300,
 		})
@@ -323,8 +328,8 @@ func TestRefreshAuthMiddleware_NearExpiry_Success(t *testing.T) {
 	if authCookie == nil {
 		t.Fatal("expected auth cookie to be updated")
 	}
-	if authCookie.Value != "new-access" {
-		t.Fatalf("auth cookie = %q, want %q", authCookie.Value, "new-access")
+	if authCookie.Value != newAccess {
+		t.Fatalf("auth cookie = %q, want %q", authCookie.Value, newAccess)
 	}
 	if authCookie.MaxAge != CookieMaxAge {
 		t.Fatalf("auth cookie MaxAge = %d, want %d", authCookie.MaxAge, CookieMaxAge)
@@ -332,8 +337,8 @@ func TestRefreshAuthMiddleware_NearExpiry_Success(t *testing.T) {
 	if refreshCookie == nil {
 		t.Fatal("expected refresh cookie to be updated")
 	}
-	if refreshCookie.Value != "new-refresh" {
-		t.Fatalf("refresh cookie = %q, want %q", refreshCookie.Value, "new-refresh")
+	if refreshCookie.Value != newRefresh {
+		t.Fatalf("refresh cookie = %q, want %q", refreshCookie.Value, newRefresh)
 	}
 	if refreshCookie.MaxAge != RefreshCookieMaxAge {
 		t.Fatalf("refresh cookie MaxAge = %d, want %d", refreshCookie.MaxAge, RefreshCookieMaxAge)
@@ -489,6 +494,8 @@ func TestRefreshAuthMiddleware_NetworkError_DoesNotClearCookies(t *testing.T) {
 }
 
 func TestRefreshAuthMiddleware_SingleFlight_ConcurrentRefresh(t *testing.T) {
+	newAccess := makeTestJWT("did:example:sf-access", time.Now().Add(time.Hour))
+	newRefresh := makeTestJWT("did:example:sf-refresh", time.Now().Add(time.Hour))
 	// A browser page load fires many parallel requests carrying the SAME refresh
 	// cookie. privacy-proxy rotates refresh tokens single-use, so the burst MUST
 	// collapse into exactly ONE /refresh call — otherwise the losers receive 401s
@@ -506,8 +513,8 @@ func TestRefreshAuthMiddleware_SingleFlight_ConcurrentRefresh(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(auth.RefreshResponse{
-			AccessToken:  "sf-access",
-			RefreshToken: "sf-refresh",
+			AccessToken:  newAccess,
+			RefreshToken: newRefresh,
 			TokenType:    "Bearer",
 			ExpiresIn:    300,
 		})
@@ -548,8 +555,8 @@ func TestRefreshAuthMiddleware_SingleFlight_ConcurrentRefresh(t *testing.T) {
 	}
 	for i, resp := range results {
 		authCookie := findCookie(resp, AuthCookieName)
-		if authCookie == nil || authCookie.Value != "sf-access" {
-			t.Fatalf("request %d: expected rotated auth cookie %q, got %+v", i, "sf-access", authCookie)
+		if authCookie == nil || authCookie.Value != newAccess {
+			t.Fatalf("request %d: expected rotated auth cookie %q, got %+v", i, newAccess, authCookie)
 		}
 	}
 }
