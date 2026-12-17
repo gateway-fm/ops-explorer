@@ -168,6 +168,9 @@ func TestValidateRules(t *testing.T) {
 			APIPort:      8080,
 			RPCWorkers:   50,
 			RPCRateLimit: 500,
+
+			FlowRateLimit:       DefaultFlowRateLimit,
+			FlowRateLimitWindow: DefaultFlowRateLimitWindow,
 		}
 	}
 
@@ -185,6 +188,10 @@ func TestValidateRules(t *testing.T) {
 		{"api port max valid", func(c *Config) { c.APIPort = 65535 }, false},
 		{"rpc workers zero", func(c *Config) { c.RPCWorkers = 0 }, true},
 		{"rpc rate limit zero", func(c *Config) { c.RPCRateLimit = 0 }, true},
+		{"flow rate limit zero", func(c *Config) { c.FlowRateLimit = 0 }, true},
+		{"flow rate limit window zero", func(c *Config) { c.FlowRateLimitWindow = 0 }, true},
+		{"flow rate limit window under a second", func(c *Config) { c.FlowRateLimitWindow = 999 * time.Millisecond }, true},
+		{"flow rate limit window one second", func(c *Config) { c.FlowRateLimitWindow = time.Second }, false},
 		{"op deposits without L1 url", func(c *Config) {
 			c.EnableOPDeposits = true
 			c.OptimismPortalAddress = "0xabc"

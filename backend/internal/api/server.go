@@ -15,6 +15,7 @@ import (
 	"explorer/internal/events"
 	"explorer/internal/price"
 	"explorer/internal/privacy"
+	"explorer/internal/ratelimit"
 	"explorer/internal/rpc"
 	"explorer/internal/verifier"
 	ws "explorer/internal/websocket"
@@ -84,6 +85,10 @@ type Server struct {
 	// tests point them at an httptest server. Mirrors impersonationHTTP.
 	sourcifyHTTP    *http.Client
 	sourcifyBaseURL string
+
+	// flowLimiter is the per-client limit on GET /transactions/{hash}/flow,
+	// shared by every mount of setupAPIRoutes (see flowRateLimiter).
+	flowLimiter *ratelimit.Limiter
 }
 
 // sourcifyClient returns the HTTP client the Sourcify handlers should use
@@ -106,6 +111,7 @@ func (s *Server) sourcifyBase() string {
 
 type ServerConfig struct {
 	SolcPath             string
+	NetworkCurrency      string // native currency symbol in transaction flow text
 	UseSourcifyFallback  bool
 	MetricsEnabled       bool
 	PostLoginRedirectURL string
@@ -144,6 +150,14 @@ type ServerConfig struct {
 	SSOJWKSURL  string
 	SSOIssuer   string
 	SSOAudience string
+
+	// FlowRateLimit is how many GET /transactions/{hash}/flow requests one
+	// client may make per FlowRateLimitWindow, across the /api, /api/v1 and
+	// /api/v2 mounts. Zero takes the default (60 per minute). RateLimitKey is
+	// how clients are told apart; the zero value is the limiter's default.
+	FlowRateLimit       int
+	FlowRateLimitWindow time.Duration
+	RateLimitKey        ratelimit.KeyConfig
 }
 
 // New constructs the api Server. The idx parameter is retained for
@@ -531,6 +545,10 @@ func (s *Server) setupAPIRoutes(r chi.Router) {
 		r.Get("/{hash}/transfers", s.handleGetTransactionTransfers)
 		r.Get("/{hash}/logs", s.handleGetTransactionLogs)
 		r.Get("/{hash}/internal", s.handleGetTransactionInternalTxs)
+		// One call fans out to many reads (the transaction, every page of its
+		// lists, a lookup per token and contract), so it is limited per
+		// signed-in viewer, or per address for anonymous callers.
+		r.With(s.flowRateLimit).Get("/{hash}/flow", s.handleGetTransactionFlow)
 	})
 
 	r.Route("/addresses/{address}", func(r chi.Router) {

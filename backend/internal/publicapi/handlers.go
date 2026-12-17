@@ -2,6 +2,7 @@ package publicapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -144,6 +145,12 @@ func offsetPaginated[T any](data []T, total int64, page, pageSize int) types.Off
 // --- Health ---
 
 func (s *Server) handleHealthCheck(w http.ResponseWriter, r *http.Request) {
+	// In privacy mode nothing here reads the indexer, so it is not a
+	// dependency of this service's health.
+	if s.privacyMode {
+		writeJSON(w, map[string]any{"status": "healthy"})
+		return
+	}
 	_, err := s.provider.GetLatestBlockNumber(r.Context())
 	if err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -304,9 +311,12 @@ func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request
 		hash = "0x" + hash
 	}
 
-	logs, err := s.provider.GetLogsByTransaction(r.Context(), hash)
-	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := api.TxScopedPageParams(r)
+	logs, next, err := s.provider.GetLogsByTransactionPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		writeError(w, err.Error(), api.TxScopedPageStatus(err))
 		return
 	}
 
@@ -314,7 +324,9 @@ func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request
 		logs = []types.Log{}
 	}
 
-	writeJSON(w, logs)
+	page := cursorPage(logs, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 func (s *Server) handleGetTransactionTransfers(w http.ResponseWriter, r *http.Request) {
@@ -323,13 +335,22 @@ func (s *Server) handleGetTransactionTransfers(w http.ResponseWriter, r *http.Re
 		hash = "0x" + hash
 	}
 
-	transfers, err := s.provider.GetTransfersByTransaction(r.Context(), hash)
-	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := api.TxScopedPageParams(r)
+	transfers, next, err := s.provider.GetTransfersByTransactionPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		writeError(w, err.Error(), api.TxScopedPageStatus(err))
 		return
 	}
 
-	writeJSON(w, transfers)
+	if transfers == nil {
+		transfers = []types.TokenTransfer{}
+	}
+
+	page := cursorPage(transfers, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.Request) {
@@ -338,9 +359,12 @@ func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.
 		hash = "0x" + hash
 	}
 
-	internalTxs, err := s.provider.GetInternalTransactionsByTx(r.Context(), hash)
-	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := api.TxScopedPageParams(r)
+	internalTxs, next, err := s.provider.GetInternalTransactionsByTxPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		writeError(w, err.Error(), api.TxScopedPageStatus(err))
 		return
 	}
 
@@ -348,7 +372,9 @@ func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.
 		internalTxs = []types.InternalTransaction{}
 	}
 
-	writeJSON(w, internalTxs)
+	page := cursorPage(internalTxs, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 // --- Addresses ---
