@@ -156,6 +156,9 @@ services:
       # Title and currency of the /llm.md pages; same inputs as the frontend.
       NETWORK_NAME: ${VITE_NETWORK_NAME:-${NETWORK_NAME:-}}
       NETWORK_CURRENCY: ${VITE_NETWORK_CURRENCY:-${NETWORK_CURRENCY:-}}
+      # Agent endpoints (/llm.md pages, /llms.txt, /mcp). Off unless set to
+      # "true"; the same variable switches the frontend's nginx routes below.
+      AGENT_ENDPOINTS: ${AGENT_ENDPOINTS:-false}
       # MCP server at /mcp: SHA-256 hex digests of the accepted API keys
       # (comma-separated). Unset = /mcp is off.
       MCP_API_KEY_SHA256: ${MCP_API_KEY_SHA256:-}

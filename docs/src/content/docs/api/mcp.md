@@ -93,11 +93,17 @@ is configured.
    `printf '%s' "$KEY" | sha256sum | cut -d' ' -f1` (macOS: `shasum -a 256` in
    place of `sha256sum`). The public API refuses to start on a value that is not
    a digest.
-3. Set `MCP_API_KEY_SHA256` on the public API to the digests, comma-separated. The
+3. Set `MCP_API_KEY_SHA256` on the public API to the digests, comma-separated,
+   and `AGENT_ENDPOINTS=true` (without it `/mcp` answers `404`, keys or not; it is
+   refused in privacy mode). The
    service never sees the keys themselves, so a leaked configuration is not a
    usable key.
 4. To revoke a key, remove its digest and restart (or let the secret sync roll) the
    public API.
+
+Each tool call is logged as `mcp tool call` with the tool name and `key`, the first 8
+hex characters of the caller's digest. To revoke the key behind a run of calls, remove
+the digest that starts with those characters.
 
 Route `/mcp` to the public API at the edge, like the Markdown pages:
 

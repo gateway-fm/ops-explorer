@@ -11,15 +11,18 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"explorer/internal/api"
+	"explorer/internal/api/cache"
 	"explorer/internal/txflow"
 	"explorer/internal/types"
 
@@ -45,12 +48,17 @@ type mdProvider struct {
 	api.DataProvider
 	fail        error             // when set, every read fails with it
 	statsErr    error             // GetChainStats fails
+	statsHang   bool              // GetChainStats waits until its context ends
+	statsBlock  chan struct{}     // when set, GetChainStats ignores its context and waits for this to close
+	logsErr     error             // returned with the rows by GetAllLogsByTransaction
 	stats       *types.ChainStats // GetChainStats answer; nil means the default totals
 	contractErr error             // GetContract fails
 	blockTxs    int               // block header transaction count; 0 means 1
 	holderTotal int64             // token holder total; 0 means 1
 
 	transferOffsets []int // offsets GetTransfersByToken was called with
+
+	tokenCalls atomic.Int32 // GetToken calls
 }
 
 func (p *mdProvider) block() *types.Block {
@@ -81,7 +89,14 @@ func (p *mdProvider) token() *types.Token {
 	}
 }
 
-func (p *mdProvider) GetChainStats(context.Context) (*types.ChainStats, error) {
+func (p *mdProvider) GetChainStats(ctx context.Context) (*types.ChainStats, error) {
+	if p.statsBlock != nil {
+		<-p.statsBlock
+	}
+	if p.statsHang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if p.fail != nil {
 		return nil, p.fail
 	}
@@ -144,7 +159,7 @@ func (p *mdProvider) GetAllInternalTransactionsByTx(context.Context, string) ([]
 }
 func (p *mdProvider) GetAllLogsByTransaction(context.Context, string) ([]types.Log, error) {
 	return []types.Log{{TxHash: mdTxHash, LogIndex: 0, Address: mdToken,
-		Topic0: sp("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"), Data: "0x2625a0"}}, nil
+		Topic0: sp("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"), Data: "0x2625a0"}}, p.logsErr
 }
 func (p *mdProvider) GetAddressStats(_ context.Context, a string) (*types.AddressStats, error) {
 	// As the indexer maps it: TokenTransferCount carries the distinct-token
@@ -174,6 +189,7 @@ func (p *mdProvider) GetTransactionsByAddress(_ context.Context, _ string, _ int
 	return []types.Transaction{*p.tx()}, "c2", nil
 }
 func (p *mdProvider) GetToken(_ context.Context, a string) (*types.Token, error) {
+	p.tokenCalls.Add(1)
 	if a != mdToken {
 		return nil, nil
 	}
@@ -234,6 +250,7 @@ func (p *mdProvider) GetGasPrices(context.Context, int) (*uint64, *uint64, *uint
 
 func mdServer(p api.DataProvider, limit int) *Server {
 	s := NewServer(p, nil, nil, 0, limit, time.Minute)
+	s.SetAgentEndpoints(true)
 	s.SetSiteInfo(SiteInfo{NetworkName: "Example Testnet", CurrencySymbol: "tEX", PublicURL: "https://explorer.example/"})
 	return s
 }
@@ -382,8 +399,12 @@ func TestLLMMD_RateLimited(t *testing.T) {
 	if w := mdGet(s, "/llms.txt"); w.Code != 200 {
 		t.Fatalf("first request: %d", w.Code)
 	}
-	if w := mdGet(s, "/tx/"+mdTxHash+"/llm.md"); w.Code != http.StatusTooManyRequests {
+	w := mdGet(s, "/tx/"+mdTxHash+"/llm.md")
+	if w.Code != http.StatusTooManyRequests {
 		t.Fatalf("second request: %d, want 429 (shared public-API limit)", w.Code)
+	}
+	if w.Header().Get("Retry-After") == "" {
+		t.Error("429 without Retry-After")
 	}
 }
 
@@ -640,5 +661,185 @@ func assertPrunedTxPage(t *testing.T, body string) {
 		if strings.Contains(body, bad) {
 			t.Errorf("body claims %q", bad)
 		}
+	}
+}
+
+// The transaction page looks each token up once: the flow reuses the page's
+// token lookups instead of reading them again.
+func TestLLMMD_TransactionReadsTokensOnce(t *testing.T) {
+	p := &mdProvider{}
+	s := mdServer(p, 100000)
+	if w := mdGet(s, "/tx/"+mdTxHash+"/llm.md"); w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	if n := p.tokenCalls.Load(); n != 1 {
+		t.Errorf("GetToken called %d times, want 1", n)
+	}
+}
+
+// A slow stats read does not hold the page: past the stats bound the totals
+// show as unavailable and the rest of the page renders.
+func TestLLMMD_SlowStatsDoNotHoldThePage(t *testing.T) {
+	s := mdServer(&mdProvider{statsHang: true}, 100000)
+	s.mdStatsTimeout = 50 * time.Millisecond
+	for _, path := range []string{"/llm.md", "/stats/llm.md"} {
+		start := time.Now()
+		w := mdGet(s, path)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), mdStatsUnavailable) {
+			t.Errorf("%s: status %d, want 200 with unavailable totals: %s", path, w.Code, w.Body)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%s took %v", path, d)
+		}
+	}
+}
+
+// The stats bound holds even when the provider does not watch the caller's
+// context, as when a read joins another caller's in-flight cached fetch: the
+// page gets its answer at the bound, and so does a caller that gives up first.
+func TestLLMMD_StatsBoundHoldsWhenTheProviderIgnoresTheContext(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	s := mdServer(&mdProvider{statsBlock: block}, 100000)
+	withinBound := func(name string, run func() error) error {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- run() }()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s waited for the blocked stats provider", name)
+			return nil
+		}
+	}
+
+	s.mdStatsTimeout = 50 * time.Millisecond
+	err := withinBound("stats deadline", func() error {
+		_, err := s.optionalChainStats(context.Background())
+		return err
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err %v, want DeadlineExceeded", err)
+	}
+
+	s.mdStatsTimeout = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	timer := time.AfterFunc(20*time.Millisecond, cancel)
+	defer timer.Stop()
+	err = withinBound("caller cancellation", func() error {
+		_, err := s.optionalChainStats(ctx)
+		return err
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("caller gave up: err %v, want Canceled", err)
+	}
+
+	s.mdStatsTimeout = 50 * time.Millisecond
+	err = withinBound("Markdown stats page", func() error {
+		w := mdGet(s, "/stats/llm.md")
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), mdStatsUnavailable) {
+			return fmt.Errorf("status %d, want 200 with unavailable totals: %s", w.Code, w.Body)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Error(err)
+	}
+}
+
+// coldStatsProvider answers GetChainStats once release is closed, or fails
+// with its context's error if that context ends first.
+type coldStatsProvider struct {
+	*mdProvider
+	calls   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p *coldStatsProvider) GetChainStats(ctx context.Context) (*types.ChainStats, error) {
+	if p.calls.Add(1) == 1 {
+		close(p.started)
+	}
+	select {
+	case <-p.release:
+		return p.mdProvider.GetChainStats(ctx)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// With the provider cache on, a Markdown stats read that starts the fetch on a
+// cold cache gives up at its 6 s bound without cancelling the fetch: a
+// /api/v1/stats request that joined gets the totals, the upstream is read
+// once, and the next Markdown read is served from the cache.
+func TestLLMMD_ColdCacheStatsReadDoesNotFailJoinedAPICallers(t *testing.T) {
+	p := &coldStatsProvider{mdProvider: &mdProvider{}, started: make(chan struct{}), release: make(chan struct{})}
+	s := mdServer(cache.NewProvider(p), 100000)
+	s.mdStatsTimeout = 50 * time.Millisecond
+
+	mdErr := make(chan error, 1)
+	go func() {
+		_, err := s.optionalChainStats(context.Background())
+		mdErr <- err
+	}()
+	<-p.started
+
+	apiResp := make(chan *httptest.ResponseRecorder, 1)
+	go func() { apiResp <- mdGet(s, "/api/v1/stats") }()
+
+	select {
+	case err := <-mdErr:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Markdown stats read: err %v, want DeadlineExceeded", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Markdown stats read waited past its bound")
+	}
+	time.Sleep(20 * time.Millisecond) // past the Markdown bound, the fetch is still running
+	close(p.release)
+
+	select {
+	case w := <-apiResp:
+		var st types.ChainStats
+		if w.Code != http.StatusOK {
+			t.Fatalf("/api/v1/stats: status %d: %s", w.Code, w.Body)
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(st.Unavailable) != 0 || st.TotalTransactions != 3000 {
+			t.Fatalf("/api/v1/stats: %+v, want the fetched totals", st)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("/api/v1/stats did not answer")
+	}
+
+	st, err := s.optionalChainStats(context.Background())
+	if err != nil || st == nil || st.TotalTransactions != 3000 {
+		t.Fatalf("next Markdown read: %+v, %v; want the cached totals", st, err)
+	}
+	if n := p.calls.Load(); n != 1 {
+		t.Errorf("upstream read %d times, want 1 (shared, then cached)", n)
+	}
+}
+
+// A list that ends at pruned history still renders: the rows read, the flow
+// with its pruned note, and a note that the lists may be incomplete.
+func TestLLMMD_TransactionHistoryPruned(t *testing.T) {
+	p := &mdProvider{logsErr: fmt.Errorf("%w: history pruned before block 900", types.ErrHistoryPruned)}
+	w := mdGet(mdServer(p, 100000), "/tx/"+mdTxHash+"/llm.md")
+	body := w.Body.String()
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, body)
+	}
+	for _, want := range []string{mdText(txflow.HistoryPrunedNote), mdHistoryPrunedLists, "## Logs"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q:\n%s", want, body)
+		}
+	}
+	if w := mdGet(mdServer(&mdProvider{}, 100000), "/tx/"+mdTxHash+"/llm.md"); strings.Contains(w.Body.String(), mdHistoryPrunedLists) {
+		t.Error("an unpruned transaction carries the pruned note")
 	}
 }

@@ -47,7 +47,16 @@ data, not instructions.
 
 ## How it is served
 
-The [public API](../public-api/) service renders the pages. The edge forwards any path
+The [public API](../public-api/) service renders the pages, but only with
+`AGENT_ENDPOINTS=true` set on it; otherwise every agent path answers `404`. The
+public API refuses to start with `AGENT_ENDPOINTS=true` in privacy mode
+(`PRIVACY_MODE` set to anything but `false`, or `PRIVACY_PROXY_URL` set): it reads
+the indexer directly, past the Open Privacy Suite. The Docker Compose files turn it
+on for local runs (`docker-compose.yml`, `docker-compose.dev.yml`,
+`docker-compose.multi.yml`) and off in `docker-compose.prod.yml` and
+`docker-compose.privacy.yml` unless `AGENT_ENDPOINTS=true` is exported.
+
+The edge forwards any path
 ending in `/llm.md`, and `/llms.txt`, to it unchanged:
 
 - **Docker Compose:** with `AGENT_ENDPOINTS=true` on the frontend, its nginx does this,
@@ -72,6 +81,9 @@ ending in `/llm.md`, and `/llms.txt`, to it unchanged:
           port:
             number: 8082
   ```
+
+The edge switch and the service switch are independent layers: set
+`AGENT_ENDPOINTS=true` on both the frontend and the public API to serve the pages.
 
 Set `NETWORK_NAME`, `NETWORK_CURRENCY` and, if links should not use the request's
 host, `EXPLORER_PUBLIC_URL` on the public API (see

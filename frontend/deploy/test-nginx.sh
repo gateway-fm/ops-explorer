@@ -7,6 +7,7 @@
 #     answer 404 and nothing reaches the public-api, although one is running;
 #   - with AGENT_ENDPOINTS=true they reach the public-api, and Accept:
 #     text/markdown requests for HTML pages are rewritten to /llm.md;
+#   - HTML routes and Markdown responses carry Vary: Accept when it is on;
 #   - AGENT_ENDPOINTS=true in privacy mode (PRIVACY_MODE, or the frontend's own
 #     VITE_PRIVACY_MODE=true), or an unknown
 #     AGENT_ENDPOINTS value, stops the container at startup.
@@ -82,6 +83,20 @@ expect() {
   fi
 }
 
+# expect_vary PORT PATH ACCEPT WANT: the response's Vary header is WANT
+# ("" = no Vary header).
+expect_vary() {
+  local port="$1" path="$2" accept="$3" want="$4" got
+  got="$(curl -s -o /dev/null -D - -H "Accept: $accept" "http://127.0.0.1:$port$path" \
+    | tr -d '\r' | awk -F': ' 'tolower($1) == "vary" { print $2 }' | paste -sd, -)"
+  if [ "$got" = "$want" ]; then
+    echo "  ok   GET $path (Accept: $accept) -> Vary: ${got:-<none>}"
+  else
+    echo "  FAIL GET $path (Accept: $accept) -> Vary: ${got:-<none>}, want ${want:-<none>}"
+    fails=$((fails + 1))
+  fi
+}
+
 expect_closed() {
   local port="$1"
   expect "$port" GET /llm.md '*/*' 404 '!stub-upstream'
@@ -90,6 +105,7 @@ expect_closed() {
   expect "$port" POST /mcp 'application/json' 404 '!stub-upstream'
   expect "$port" GET /blocks 'text/markdown' 200 '!stub-upstream'
   expect "$port" GET /api/stats '*/*' 200 'stub-upstream /api/stats'
+  expect_vary "$port" /blocks 'text/html' ''
 }
 
 # expect_refused NAME WANT_LOG [ENV...]: the container must exit by itself,
@@ -138,6 +154,10 @@ expect "$port" GET /blocks 'text/markdown' 200 'stub-upstream /blocks/llm.md$'
 expect "$port" GET / 'text/markdown' 200 'stub-upstream /llm.md$'
 expect "$port" GET /blocks 'text/html' 200 '!stub-upstream'
 expect "$port" GET /assets/app.js 'text/markdown' 404 '!stub-upstream'
+# The same URL answers HTML or Markdown by Accept: both say so.
+expect_vary "$port" /blocks 'text/html' 'Accept'
+expect_vary "$port" /blocks 'text/markdown' 'Accept'
+expect_vary "$port" /tx/0xabc/llm.md '*/*' 'Accept'
 
 echo "refused configurations:"
 expect_refused privacy-on 'not allowed in privacy mode' AGENT_ENDPOINTS=true PRIVACY_MODE=true

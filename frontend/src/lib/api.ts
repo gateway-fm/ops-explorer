@@ -162,6 +162,8 @@ export interface PaginatedResponse<T> {
   data: T[];
   nextCursor?: string;
   hasMore: boolean;
+  // Set on a transaction's lists when the rest was pruned from the index.
+  historyPruned?: boolean;
   addressInfo?: Record<string, RowAddressInfo>;
 }
 
@@ -542,11 +544,13 @@ async function fetchAPI<T>(endpoint: string, options?: RequestInit, impersonatio
   return res.json();
 }
 
-// A page of a list whose endpoint returns a plain array and puts the cursor of
-// the next page in the X-Next-Cursor header (absent on the last page).
+// One page of a transaction's list. The endpoint answers in the shared
+// PaginatedResponse envelope (RD-1149); nextCursor is absent on the last page.
 export interface ListPage<T> {
   items: T[];
   nextCursor: string | null;
+  // The list ends because the indexer pruned the rest of its history.
+  historyPruned?: boolean;
 }
 
 async function fetchListPage<T>(endpoint: string, cursor?: string | null): Promise<ListPage<T>> {
@@ -558,7 +562,8 @@ async function fetchListPage<T>(endpoint: string, cursor?: string | null): Promi
   if (!res.ok) {
     throw new Error(`API error: ${res.status}`);
   }
-  return { items: await res.json(), nextCursor: res.headers.get('X-Next-Cursor') || null };
+  const page: PaginatedResponse<T> = await res.json();
+  return { items: page.data ?? [], nextCursor: page.nextCursor || null, historyPruned: page.historyPruned === true };
 }
 
 export const api = {
@@ -567,12 +572,13 @@ export const api = {
   // The backend builds SSO login and privacy mode from the same
   // PRIVACY_PROXY_URL, so the anonymous /auth/status `enabled` flag is the
   // privacy flag without the cost of a /stats computation. Older backends
-  // omit `enabled`; only then fall back to /stats.
+  // omit `enabled`; only then fall back to /stats. A missing flag on both
+  // endpoints leaves the mode unknown.
   getPrivacyEnabled: async () => {
     const status = await fetchAPI<{ enabled?: boolean }>('/auth/status', { credentials: 'omit' }, null);
     if (typeof status.enabled === 'boolean') return status.enabled;
     const stats = await fetchAPI<ChainStats>('/stats', { credentials: 'omit' }, null);
-    return stats.privacyEnabled ?? false;
+    return typeof stats.privacyEnabled === 'boolean' ? stats.privacyEnabled : null;
   },
 
   // Build identity of the running backend, stamped via -ldflags. Surfaced in

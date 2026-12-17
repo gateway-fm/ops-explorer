@@ -371,17 +371,17 @@ export async function apiMock(page: Page, over: MockOverrides = {}): Promise<voi
     const txTransfers = path.match(/^\/transactions\/(0x[0-9a-fA-F]+)\/transfers$/);
     if (txTransfers) {
       if (await tryOverride('tx-transfers')) return;
-      return json(route, []);
+      return json(route, { data: [], hasMore: false });
     }
     const txLogs = path.match(/^\/transactions\/(0x[0-9a-fA-F]+)\/logs$/);
     if (txLogs) {
       if (await tryOverride('tx-logs')) return;
-      return json(route, []);
+      return json(route, { data: [], hasMore: false });
     }
     const txInternal = path.match(/^\/transactions\/(0x[0-9a-fA-F]+)\/internal$/);
     if (txInternal) {
       if (await tryOverride('tx-internal')) return;
-      return json(route, []);
+      return json(route, { data: [], hasMore: false });
     }
     const txDetail = path.match(/^\/transactions\/(0x[0-9a-fA-F]+)$/);
     if (txDetail) {

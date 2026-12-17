@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"explorer/internal/txflow"
@@ -138,9 +140,49 @@ func tokenAmount(raw string, t *types.Token) string {
 	return out
 }
 
+// mdStatsTimeout bounds the optional chain-stats read on the home and stats
+// pages (and get_chain_stats), the same 6 s the explorer API waits for slow
+// stats since #217. Past it the totals show as unavailable instead of the
+// whole page waiting for the router's 30 s timeout.
+const mdStatsTimeout = 6 * time.Second
+
+// optionalChainStats waits at most statsTimeout for the stats, whatever the
+// provider does with the context. With the provider cache on, the upstream
+// fetch runs on a detached context bounded at 30 s (see
+// cache.CachingProvider.GetChainStats), whoever starts it: when this read
+// gives up at statsTimeout, a fetch it started on a cold cache goes on,
+// answers the /api/v1/stats callers that joined it, and fills the cache.
+// Without the cache the provider read gets this context and ends with it.
+func (s *Server) optionalChainStats(ctx context.Context) (*types.ChainStats, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.statsTimeout())
+	defer cancel()
+	type result struct {
+		st  *types.ChainStats
+		err error
+	}
+	done := make(chan result, 1) // buffered: the read never blocks after we stop waiting
+	go func() {
+		st, err := s.provider.GetChainStats(ctx)
+		done <- result{st, err}
+	}()
+	select {
+	case r := <-done:
+		return r.st, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *Server) statsTimeout() time.Duration {
+	if s.mdStatsTimeout > 0 {
+		return s.mdStatsTimeout
+	}
+	return mdStatsTimeout
+}
+
 // tokenMeta looks up token metadata for up to mdMaxTokenMeta distinct
-// addresses, in parallel. Missing or failed lookups are simply absent: a page
-// still renders, with raw amounts.
+// addresses, in parallel. Missing or failed lookups map to nil: a page still
+// renders, with raw amounts, and the flow builder knows not to retry them.
 func (s *Server) tokenMeta(ctx context.Context, addrs []string) map[string]*types.Token {
 	seen := map[string]bool{}
 	var uniq []string
@@ -162,11 +204,14 @@ func (s *Server) tokenMeta(ctx context.Context, addrs []string) map[string]*type
 	for _, a := range uniq {
 		g.Go(func() error {
 			t, err := s.provider.GetToken(gctx, a)
-			if err == nil && t != nil {
-				mu.Lock()
-				out[strings.ToLower(a)] = t
-				mu.Unlock()
+			if err != nil {
+				t = nil
 			}
+			// A nil entry records "looked up, nothing found", so the flow
+			// builder does not read the same token again (see txflow.FromData).
+			mu.Lock()
+			out[strings.ToLower(a)] = t
+			mu.Unlock()
 			return nil
 		})
 	}
@@ -204,7 +249,7 @@ func (s *Server) mdHome(ctx context.Context, d *mdDoc, _ string, _ url.Values) e
 	g.Go(func() error {
 		// Optional: on failure the totals are reported as unavailable, never
 		// as zeros an agent would read as facts.
-		if st, err := s.provider.GetChainStats(gctx); err == nil {
+		if st, err := s.optionalChainStats(gctx); err == nil {
 			stats = st
 		}
 		return nil
@@ -251,6 +296,10 @@ const mdStatsUnavailable = "Network totals are unavailable right now."
 // mdPrunedList stands in for a transaction's token transfers, internal transactions
 // and logs when its block is pruned from the index.
 const mdPrunedList = "Not available: this transaction's block is no longer kept in the explorer's index."
+
+// mdHistoryPrunedLists heads a transaction's lists when one of them ended at
+// history the index has pruned (types.ErrHistoryPruned).
+const mdHistoryPrunedLists = "Part of this transaction's history is no longer kept in the explorer's index (older history is pruned), so the token transfers, internal transactions and logs below may be incomplete."
 
 // statsFields lists the chain totals the explorer's stat tiles show. A value
 // the source marks unavailable carries a zero placeholder, so it reads
@@ -502,16 +551,29 @@ func (s *Server) mdTransaction(ctx context.Context, d *mdDoc, id string, _ url.V
 		logs      []types.Log
 		deposit   *types.OPDeposit
 	)
+	// A list the indexer pruned part of ends there: keep what was read and
+	// say the lists are incomplete (types.ErrHistoryPruned).
+	var pruned atomic.Bool
+	keepPruned := func(err error) error {
+		if errors.Is(err, types.ErrHistoryPruned) {
+			pruned.Store(true)
+			return nil
+		}
+		return err
+	}
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() (err error) {
 		transfers, err = s.provider.GetAllTransfersByTransaction(gctx, tx.Hash)
-		return err
+		return keepPruned(err)
 	})
 	g.Go(func() (err error) {
 		internal, err = s.provider.GetAllInternalTransactionsByTx(gctx, tx.Hash)
-		return err
+		return keepPruned(err)
 	})
-	g.Go(func() (err error) { logs, err = s.provider.GetAllLogsByTransaction(gctx, tx.Hash); return err })
+	g.Go(func() (err error) {
+		logs, err = s.provider.GetAllLogsByTransaction(gctx, tx.Hash)
+		return keepPruned(err)
+	})
 	if tx.TxType == types.TxTypeDeposit {
 		g.Go(func() error {
 			// Same as the JSON API: deposit details are optional extras.
@@ -598,7 +660,8 @@ func (s *Server) mdTransaction(ctx context.Context, d *mdDoc, id string, _ url.V
 		)
 	}
 
-	s.mdFlow(ctx, d, txflow.Input{Tx: *tx, Internal: internal, Logs: logs, Transfers: transfers})
+	// meta holds the token lookups made above; the flow reuses them.
+	s.mdFlow(ctx, d, txflow.Input{Tx: *tx, Internal: internal, Logs: logs, Transfers: transfers, Tokens: meta, HistoryPruned: pruned.Load()})
 
 	if tx.ServedFromNode {
 		// The block is pruned from the index: these lists are not stored, so an empty
@@ -608,6 +671,9 @@ func (s *Server) mdTransaction(ctx context.Context, d *mdDoc, id string, _ url.V
 			d.para(mdPrunedList)
 		}
 	} else {
+		if pruned.Load() {
+			d.para("> " + mdHistoryPrunedLists)
+		}
 		s.mdTxLists(d, transfers, internal, logs, meta)
 	}
 
@@ -1189,7 +1255,7 @@ func (s *Server) mdStats(ctx context.Context, d *mdDoc, _ string, _ url.Values) 
 	g.Go(func() error {
 		// Optional: on failure the totals are reported as unavailable, never
 		// as zeros an agent would read as facts.
-		if st, err := s.provider.GetChainStats(gctx); err == nil {
+		if st, err := s.optionalChainStats(gctx); err == nil {
 			stats = st
 		}
 		return nil

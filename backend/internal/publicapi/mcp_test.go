@@ -7,6 +7,7 @@ package publicapi
 // the shared rate limit are asserted directly.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,16 +15,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"explorer/internal/api"
 	"explorer/internal/types"
+	"explorer/pkg/log"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -64,6 +68,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 func mcpTestServer(t *testing.T, p api.DataProvider, limit int, publicURL string) (*Server, *httptest.Server) {
 	t.Helper()
 	s := NewServer(p, nil, nil, 0, limit, time.Minute)
+	s.SetAgentEndpoints(true)
 	s.SetSiteInfo(SiteInfo{NetworkName: "Example Testnet", CurrencySymbol: "tEX", PublicURL: publicURL})
 	if err := s.SetMCPKeyHashes(mcpKeyHash("other-key") + ", " + strings.ToUpper(mcpKeyHash(mcpTestKey))); err != nil {
 		t.Fatal(err)
@@ -296,6 +301,7 @@ func TestMCP_RequiresKey(t *testing.T) {
 
 func TestMCP_OffWithoutKeys(t *testing.T) {
 	s := NewServer(&mdProvider{}, nil, nil, 0, 1000, time.Minute)
+	s.SetAgentEndpoints(true)
 	if s.MCPEnabled() {
 		t.Fatal("MCP enabled with no keys")
 	}
@@ -308,6 +314,7 @@ func TestMCP_OffWithoutKeys(t *testing.T) {
 
 func TestMCP_KeyHashParsing(t *testing.T) {
 	s := NewServer(&mdProvider{}, nil, nil, 0, 1000, time.Minute)
+	s.SetAgentEndpoints(true)
 	if err := s.SetMCPKeyHashes(" , "); err != nil || s.MCPEnabled() {
 		t.Errorf("blank list: err=%v enabled=%v", err, s.MCPEnabled())
 	}
@@ -446,5 +453,46 @@ func TestMCP_RenderPanicIsToolError(t *testing.T) {
 	}
 	if txt := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(txt, "Temporarily unavailable") || strings.Contains(txt, "boom") {
 		t.Errorf("text %q", txt)
+	}
+}
+
+// lockedBuffer is an io.Writer safe for concurrent log writes.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Each tool call is logged with a short fingerprint of the key that made it:
+// the first 8 hex characters of its configured digest, never the key.
+func TestMCP_ToolCallLogsKeyFingerprint(t *testing.T) {
+	var out lockedBuffer
+	prev := log.Default()
+	log.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+	t.Cleanup(func() { log.SetDefault(prev) })
+
+	_, ts := mcpTestServer(t, &mdProvider{}, 1000, "")
+	cs := mcpConnect(t, ts.URL, mcpTestKey)
+	if _, isErr := mcpCall(t, cs, "get_chain_stats", nil); isErr {
+		t.Fatal("get_chain_stats failed")
+	}
+	want := mcpKeyHash(mcpTestKey)[:8]
+	logged := out.String()
+	if !strings.Contains(logged, "mcp tool call") || !strings.Contains(logged, "tool=get_chain_stats") || !strings.Contains(logged, "key="+want) {
+		t.Errorf("log has no tool call line with key=%s:\n%s", want, logged)
+	}
+	if strings.Contains(logged, mcpTestKey) || strings.Contains(logged, mcpKeyHash(mcpTestKey)) {
+		t.Errorf("log carries the key or its full digest:\n%s", logged)
 	}
 }

@@ -159,12 +159,20 @@ services:
       RATE_LIMIT: ${RATE_LIMIT:-100}                # Max requests per time window per IP
       RATE_LIMIT_WINDOW: ${RATE_LIMIT_WINDOW:-1m}   # Time window (e.g. 30s, 1m, 5m)
 
+      # --- Agent endpoints (/llm.md pages, /llms.txt, /mcp) ---
+      # Off unless "true": with it unset or "false" these paths answer 404,
+      # MCP_API_KEY_SHA256 below included. Set the same value on the frontend,
+      # whose nginx routes them here. Refused in privacy mode (PRIVACY_MODE or
+      # PRIVACY_PROXY_URL set): this service reads the indexer directly.
+      AGENT_ENDPOINTS: ${AGENT_ENDPOINTS:-false}
+
       # --- Markdown pages (/llm.md) ---
       NETWORK_NAME: ${NETWORK_NAME:-My Chain}       # Title: "<name> block explorer"
       NETWORK_CURRENCY: ${NETWORK_CURRENCY:-ETH}    # Native currency symbol (pages and flow text)
 
       # --- MCP server (/mcp) ---
       # SHA-256 hex digests of the accepted API keys, comma-separated; unset = off.
+      # Needs AGENT_ENDPOINTS=true above (and on the frontend) as well.
       # printf '%s' "$KEY" | sha256sum | cut -d' ' -f1
       MCP_API_KEY_SHA256: ${MCP_API_KEY_SHA256:-}
     depends_on:
@@ -195,6 +203,12 @@ services:
       VITE_NETWORK_NAME: ${NETWORK_NAME:-My Chain}  # Network name shown in MetaMask
       VITE_NETWORK_CURRENCY: ${NETWORK_CURRENCY:-ETH}  # Native currency symbol
       VITE_RPC_URL: ${RPC_URL}                      # RPC URL for MetaMask "Add Network"
+
+      # --- Agent endpoints (/llm.md pages, /llms.txt, /mcp) ---
+      # Off unless "true": nginx then proxies these paths to the public-api,
+      # which needs the same value. Otherwise they answer 404. Refused in
+      # privacy mode (PRIVACY_MODE set, or VITE_PRIVACY_MODE=true).
+      AGENT_ENDPOINTS: ${AGENT_ENDPOINTS:-false}
 
       # --- Branding (all optional — defaults to Gateway branding) ---
       VITE_BRAND_NAME: ${BRAND_NAME:-Gateway Explorer}

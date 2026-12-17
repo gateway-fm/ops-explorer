@@ -128,4 +128,9 @@ describe('api.getPrivacyEnabled', () => {
     expect(fetchMock.mock.calls[1][0]).toBe('/api/stats');
     expect(fetchMock.mock.calls[1][1].credentials).toBe('omit');
   });
+
+  it('keeps the mode unknown when neither endpoint reports it', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({})));
+    await expect(api.getPrivacyEnabled()).resolves.toBeNull();
+  });
 });

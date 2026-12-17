@@ -2,6 +2,7 @@ package publicapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,11 +14,12 @@ import (
 
 type flowProvider struct {
 	api.DataProvider
-	tx *types.Transaction
+	tx    *types.Transaction
+	txErr error
 }
 
 func (p *flowProvider) GetTransaction(context.Context, string) (*types.Transaction, error) {
-	return p.tx, nil
+	return p.tx, p.txErr
 }
 func (p *flowProvider) GetAllInternalTransactionsByTx(context.Context, string) ([]types.InternalTransaction, error) {
 	return nil, nil
@@ -63,5 +65,24 @@ func TestTransactionFlowRouteServedFromNode(t *testing.T) {
 	w := tcReq(s, "/api/v1/transactions/"+hash+"/flow", "10.9.1.2:1")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), txflow.PrunedNote) {
 		t.Fatalf("status %d, want the pruned note: %s", w.Code, w.Body.String())
+	}
+}
+
+// A provider failure is logged, not echoed: its text can quote internal URLs.
+func TestTransactionFlowRouteDoesNotEchoProviderError(t *testing.T) {
+	hash := "0x" + strings.Repeat("ab", 32)
+	secret := errors.New(`Get "http://indexer.internal:8080/v1/tx/` + hash + `?as=alice@org": connection refused`)
+	s := tcServer(&flowProvider{txErr: secret})
+	w := tcReq(s, "/api/v1/transactions/"+hash+"/flow", "10.9.2.1:1")
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500", w.Code)
+	}
+	for _, leak := range []string{"indexer.internal", "alice", hash} {
+		if strings.Contains(w.Body.String(), leak) {
+			t.Errorf("body echoes %q: %s", leak, w.Body.String())
+		}
+	}
+	if !strings.Contains(w.Body.String(), txflow.ErrFlowUnavailable) {
+		t.Errorf("body %s, want the generic message", w.Body.String())
 	}
 }

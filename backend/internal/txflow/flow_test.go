@@ -354,6 +354,9 @@ func (f *fakeSource) GetContract(_ context.Context, a string) (*types.Contract, 
 	return f.in.Contracts[a], nil
 }
 func (f *fakeSource) GetToken(_ context.Context, a string) (*types.Token, error) {
+	f.mu.Lock()
+	f.tokenLookups++
+	f.mu.Unlock()
 	if t := f.in.Tokens[a]; t != nil {
 		return t, nil
 	}
@@ -819,8 +822,40 @@ type fakeSource struct {
 	in          Input
 	internalErr error
 	logsErr     error
-	mu          sync.Mutex
-	lookups     int
+	mu           sync.Mutex
+	lookups      int
+	tokenLookups int
+}
+
+// Tokens the caller already looked up (nil = looked up, not found) are not read
+// again, and the flow names them exactly as when FromData reads them itself.
+func TestFromDataReusesKnownTokens(t *testing.T) {
+	full := complexInput()
+	if len(full.Transfers) == 0 {
+		t.Fatal("complexInput has no token transfers")
+	}
+	data := Input{Tx: full.Tx, Internal: full.Internal, Logs: full.Logs, Transfers: full.Transfers}
+
+	fresh := &fakeSource{in: full}
+	want := FromData(context.Background(), fresh, data, Options{})
+	if fresh.tokenLookups == 0 {
+		t.Fatal("baseline made no token lookups; the test proves nothing")
+	}
+
+	known := map[string]*types.Token{}
+	for _, tr := range full.Transfers {
+		k := strings.ToLower(tr.TokenAddress)
+		known[k] = full.Tokens[k] // nil when it is not a token
+	}
+	reuse := &fakeSource{in: full}
+	withKnown := data
+	withKnown.Tokens = known
+	got := FromData(context.Background(), reuse, withKnown, Options{})
+	if reuse.tokenLookups != 0 {
+		t.Errorf("GetToken called %d times for tokens the caller already looked up", reuse.tokenLookups)
+	}
+	assert.Equal(t, want.Summary, got.Summary)
+	assert.Equal(t, want.Steps, got.Steps)
 }
 
 // A malformed nested array type from an uploaded ABI fails its decode instead of panicking.
@@ -836,4 +871,29 @@ func TestCapitalizeKeepsMultibyteRunes(t *testing.T) {
 			t.Errorf("capitalize(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+func TestRedactedError(t *testing.T) {
+	err := errors.New(`Get "http://x/v1/tx/0xabababababababababababababababababababababababababababababababab": EOF`)
+	if got := RedactedError(err); strings.Contains(got, "0xabab") {
+		t.Errorf("RedactedError kept the hash: %q", got)
+	}
+}
+
+// A list that ends at pruned history keeps the rows read before it: the flow
+// is built from them, marked partial, and the call is not a failure.
+func TestLoadHistoryPruned(t *testing.T) {
+	src := &fakeSource{in: complexInput()}
+	full, err := Load(context.Background(), src, "0xabc", Options{})
+	require.NoError(t, err)
+	assert.NotContains(t, full.Notes, HistoryPrunedNote)
+
+	pruned := fmt.Errorf("%w: history pruned before block 900", types.ErrHistoryPruned)
+	src.logsErr, src.internalErr = pruned, pruned
+	f, err := Load(context.Background(), src, "0xabc", Options{})
+	require.NoError(t, err)
+	assert.Contains(t, f.Notes, HistoryPrunedNote)
+	assert.True(t, f.HasCallData, "internal calls read before the pruned end are kept")
+	assert.NotContains(t, strings.Join(f.Notes, " "), "Internal calls could not be read")
+	assert.Equal(t, len(full.Steps), len(f.Steps), "the rows read are all used")
 }

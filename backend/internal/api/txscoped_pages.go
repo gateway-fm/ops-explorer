@@ -11,16 +11,13 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// NextCursorHeader carries the cursor of the next page of a transaction's logs,
-// token transfers or internal calls. It is absent on the last page, so the
-// response body stays a plain JSON array.
-const NextCursorHeader = "X-Next-Cursor"
-
 // ErrBadCursor reports a page cursor the source did not issue.
 var ErrBadCursor = errors.New("invalid cursor")
 
 // TxScopedPageParams reads `cursor` and `limit` for one page of a transaction's
-// logs, token transfers or internal calls. A missing or invalid limit is
+// logs, token transfers or internal calls. The page is answered in the shared
+// PaginatedResponse envelope (RD-1149): `nextCursor` is set, and `hasMore` is
+// true, unless it is the last page. A missing or invalid limit is
 // types.TxScopedPageSize; a larger one is capped at types.TxScopedMaxPageSize.
 func TxScopedPageParams(r *http.Request) (cursor string, limit int) {
 	q := r.URL.Query()
@@ -29,13 +26,6 @@ func TxScopedPageParams(r *http.Request) (cursor string, limit int) {
 		limit = min(l, types.TxScopedMaxPageSize)
 	}
 	return q.Get("cursor"), limit
-}
-
-// SetNextCursor sets NextCursorHeader unless next is empty.
-func SetNextCursor(w http.ResponseWriter, next string) {
-	if next != "" {
-		w.Header().Set(NextCursorHeader, next)
-	}
 }
 
 // TxScopedPageStatus is the HTTP status for a failed page read: 400 for a

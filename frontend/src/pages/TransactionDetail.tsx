@@ -12,11 +12,15 @@ import { AddressLabel } from '../components/AddressLabel';
 import { CallTraceTree } from '../components/CallTraceTree';
 import { ShowMore } from '../components/ShowMore';
 import { listCount, useTxListPages } from '../hooks/useTxListPages';
+import { useAuth } from '../lib/auth';
+import { useImpersonation } from '../hooks/useImpersonation';
 import { TransactionFlow } from '../components/TransactionFlow';
 
 import { PageHeader } from '../components/PageHeader';
 import { CopyButton } from '../components/CopyButton';
 import { StateMessage } from '../components/StateMessage';
+import { features } from '../lib/features';
+import { usePrivacyStatus } from '../hooks/usePrivacyEnabled';
 import { decodeEvent, getMethodId, fetchEventSignature, decodeEventWithSignature, KNOWN_EVENTS } from '../lib/eventDecoder';
 import type { DecodedEvent } from '../lib/eventDecoder';
 
@@ -76,36 +80,45 @@ function TransactionDetailView({ hash }: { hash?: string }) {
       return n;
     }, { replace: true });
   const [showMore, setShowMore] = useState(false);
+  // Every read on this page is cached per viewer: each signed-in user, and each
+  // View as session, gets its own redaction of the transaction, so switching
+  // must read it again instead of showing what the previous viewer was allowed
+  // to see. Null until the session is known: nothing is read before then, so
+  // nothing is cached under the wrong viewer.
+  const { isAuthenticated, isLoading: authLoading, auth } = useAuth();
+  const { token: viewAsToken } = useImpersonation();
+  const canLookUpSignatures = usePrivacyStatus() === false && features().externalSignatureLookup;
+  const viewer = authLoading ? null : [isAuthenticated ? auth.did : null, viewAsToken];
 
   const { data: tx, isLoading, error } = useQuery({
-    queryKey: ['transaction', hash],
+    queryKey: ['transaction', hash, ...(viewer ?? [])],
     queryFn: () => api.getTransaction(hash!),
-    enabled: !!hash,
+    enabled: !!hash && viewer !== null,
     retry: false,
   });
 
   // One page of each list up front (the first pages of logs and internal calls
   // decide whether their tabs show); further pages only on "Show more".
-  const transferPages = useTxListPages('transfers', hash, api.getTransactionTransfers);
-  const logPages = useTxListPages('logs', hash, api.getTransactionLogs);
-  const internalPages = useTxListPages('internal', hash, api.getTransactionInternalTxs);
+  const transferPages = useTxListPages('transfers', hash, viewer, api.getTransactionTransfers);
+  const logPages = useTxListPages('logs', hash, viewer, api.getTransactionLogs);
+  const internalPages = useTxListPages('internal', hash, viewer, api.getTransactionInternalTxs);
   const transfers = transferPages.rows;
   const logs = logPages.rows;
   const internalTxs = internalPages.rows;
 
   // Fetched only while the Flow tab is open: the other tabs never pay for it.
   const { data: flow, isLoading: flowLoading, error: flowError } = useQuery({
-    queryKey: ['transaction-flow', hash],
+    queryKey: ['transaction-flow', hash, ...(viewer ?? [])],
     queryFn: () => api.getTransactionFlow(hash!),
-    enabled: !!hash && activeTab === 'flow',
+    enabled: !!hash && viewer !== null && activeTab === 'flow',
     retry: false,
   });
 
-  const tokenMap = useTokenMap((transfers || []).map(t => t.tokenAddress));
+  const tokenMap = useTokenMap((transfers || []).map(t => t.tokenAddress), viewer ?? []);
 
   // Batch check logic removed; visibility metadata is now attached directly to API responses
 
-  if (isLoading) return <StateMessage variant="loading" />;
+  if (isLoading || viewer === null) return <StateMessage variant="loading" />;
   if (error && error instanceof Error && (error.message.includes('403') || error.message.includes('500'))) {
     return (
       <div className="space-y-6">
@@ -131,8 +144,12 @@ function TransactionDetailView({ hash }: { hash?: string }) {
   const fromReason = tx.addressMetadata?.[tx.from?.toLowerCase()];
   const toReason = tx.to ? tx.addressMetadata?.[tx.to.toLowerCase()] : undefined;
 
-  const hasLogs = logs && logs.length > 0;
-  const hasTrace = internalTxs && internalTxs.length > 0;
+  // A list whose history was pruned still shows (with the pruned notice) even
+  // when no rows came back: an empty first page below the retention floor must
+  // not read as a transaction with no transfers, logs or internal calls.
+  const hasTransfers = (!!transfers && transfers.length > 0) || transferPages.historyPruned;
+  const hasLogs = (!!logs && logs.length > 0) || logPages.historyPruned;
+  const hasTrace = (!!internalTxs && internalTxs.length > 0) || internalPages.historyPruned;
 
   return (
     <div className="space-y-6">
@@ -261,14 +278,14 @@ function TransactionDetailView({ hash }: { hash?: string }) {
             />
 
             {/* ERC-20 Tokens Transferred - Etherscan style, inline with other fields */}
-            {transfers && transfers.length > 0 && (
+            {hasTransfers && (
               <div className="info-row">
                 <div className="info-label flex items-start gap-1">
                   <span>ERC-20 Tokens Transferred</span>
-                  <span className="text-xs text-neutral-400">({listCount(transfers.length, transferPages.hasMore)})</span>
+                  <span className="text-xs text-neutral-400">({listCount(transfers?.length ?? 0, transferPages.hasMore)})</span>
                 </div>
                 <div className="flex flex-col gap-2">
-                  {transfers.map((transfer) => {
+                  {(transfers ?? []).map((transfer) => {
                     const tokenInfo = tokenMap[transfer.tokenAddress.toLowerCase()];
                     return (
                       <TokenTransferRow
@@ -279,7 +296,7 @@ function TransactionDetailView({ hash }: { hash?: string }) {
                       />
                     );
                   })}
-                  <ShowMore hasMore={transferPages.hasMore} loading={transferPages.loadingMore} failed={transferPages.loadMoreFailed} onMore={transferPages.loadMore} testId="transfers-show-more" />
+                  <ShowMore hasMore={transferPages.hasMore} loading={transferPages.loadingMore} failed={transferPages.loadMoreFailed} pruned={transferPages.historyPruned} onMore={transferPages.loadMore} testId="transfers-show-more" />
                 </div>
               </div>
             )}
@@ -386,22 +403,22 @@ function TransactionDetailView({ hash }: { hash?: string }) {
       )}
 
       {/* Logs Tab */}
-      {activeTab === 'logs' && logs && (
+      {activeTab === 'logs' && hasLogs && (
         <div className="space-y-4">
-          {logs.map((log) => (
-            <LogCard key={`${log.txHash}-${log.logIndex}`} log={log} />
+          {(logs ?? []).map((log) => (
+            <LogCard key={`${log.txHash}-${log.logIndex}`} log={log} canLookUpSignatures={canLookUpSignatures} />
           ))}
-          <ShowMore hasMore={logPages.hasMore} loading={logPages.loadingMore} failed={logPages.loadMoreFailed} onMore={logPages.loadMore} testId="logs-show-more" />
+          <ShowMore hasMore={logPages.hasMore} loading={logPages.loadingMore} failed={logPages.loadMoreFailed} pruned={logPages.historyPruned} onMore={logPages.loadMore} testId="logs-show-more" />
         </div>
       )}
 
       {/* Internal Transactions / Call Trace Tab */}
-      {activeTab === 'trace' && internalTxs && (
+      {activeTab === 'trace' && hasTrace && (
         <CallTraceTree
           tx={tx}
-          internalTxs={internalTxs}
-          more={<ShowMore hasMore={internalPages.hasMore} loading={internalPages.loadingMore} failed={internalPages.loadMoreFailed} onMore={internalPages.loadMore} testId="trace-show-more" />}
-          countLabel={listCount(internalTxs.length, internalPages.hasMore)}
+          internalTxs={internalTxs ?? []}
+          more={<ShowMore hasMore={internalPages.hasMore} loading={internalPages.loadingMore} failed={internalPages.loadMoreFailed} pruned={internalPages.historyPruned} onMore={internalPages.loadMore} testId="trace-show-more" />}
+          countLabel={listCount(internalTxs?.length ?? 0, internalPages.hasMore)}
         />
       )}
     </div>
@@ -562,7 +579,7 @@ function DecodedEventSection({ decoded, methodId }: { decoded: DecodedEvent; met
   );
 }
 
-function LogCard({ log }: { log: Log }) {
+function LogCard({ log, canLookUpSignatures }: { log: Log; canLookUpSignatures: boolean }) {
   const topics = [
     { index: 0, value: log.topic0 },
     { index: 1, value: log.topic1 },
@@ -574,8 +591,9 @@ function LogCard({ log }: { log: Log }) {
   const localDecoded = decodeEvent(log.topic0, log.topic1, log.topic2, log.topic3, log.data || '');
   const methodId = log.topic0 ? getMethodId(log.topic0) : '';
 
-  // Check if we need to fetch from 4byte.directory
-  const needsFetch = !localDecoded && !!log.topic0 && !KNOWN_EVENTS[log.topic0.toLowerCase()];
+  // Only a confirmed standalone deployment sends topics to 4byte.directory.
+  const needsFetch = canLookUpSignatures
+    && !localDecoded && !!log.topic0 && !KNOWN_EVENTS[log.topic0.toLowerCase()];
 
   // Fetch from 4byte.directory for unknown events
   const { data: fetchedSignature, isLoading: isFetchingSignature } = useQuery({

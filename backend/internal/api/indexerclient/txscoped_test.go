@@ -11,6 +11,14 @@ import (
 
 	indexerv1 "explorer/gen/go/chain_indexer/v1"
 	"explorer/internal/api"
+	"explorer/internal/types"
+
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	spb "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 // pagedLogs serves total logs for one transaction in pages of the requested size,
@@ -220,5 +228,117 @@ func TestTxScopedOffsetCursorOnAPagingIndexer(t *testing.T) {
 	p := setupProvider(t, &fakeIndexer{listLogs: pagedLogs(120, &calls)})
 	if _, _, err := p.GetLogsByTransactionPage(context.Background(), "0xtx", "offset:50", 50); !errors.Is(err, api.ErrBadCursor) {
 		t.Errorf("err %v, want ErrBadCursor", err)
+	}
+}
+
+// historyPruned is the status the indexer returns when a read reaches history
+// it has pruned (PRUNE_RETAIN_BLOCKS).
+func historyPruned(t *testing.T) error {
+	t.Helper()
+	st, err := status.New(codes.OutOfRange, "history pruned before block 900").WithDetails(&errdetails.ErrorInfo{
+		Reason: "HISTORY_PRUNED", Domain: "indexer.ops", Metadata: map[string]string{"history_from_block": "900"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.Err()
+}
+
+// Following the indexer's last "pruned" cursor answers HISTORY_PRUNED: the
+// whole-list read keeps what it read and reports the end of history.
+func TestTxScopedReadsStopAtPrunedHistory(t *testing.T) {
+	pruned := historyPruned(t)
+	p := setupProvider(t, &fakeIndexer{
+		listLogs: func(req *indexerv1.ListLogsRequest) (*indexerv1.ListLogsResponse, error) {
+			if req.GetPage().GetCursor() == "" {
+				return &indexerv1.ListLogsResponse{
+					Logs: []*indexerv1.Log{{LogIndex: 0}, {LogIndex: 1}},
+					Page: &indexerv1.PageResponse{NextCursor: "terminal"},
+				}, nil
+			}
+			return nil, pruned
+		},
+		listTransfers: func(*indexerv1.ListTokenTransfersRequest) (*indexerv1.ListTokenTransfersResponse, error) {
+			return nil, pruned // an empty list below the floor
+		},
+	})
+	logs, err := p.GetAllLogsByTransaction(context.Background(), "0xtx")
+	if !errors.Is(err, types.ErrHistoryPruned) || len(logs) != 2 {
+		t.Fatalf("logs: %d rows, err %v; want 2 rows and ErrHistoryPruned", len(logs), err)
+	}
+	transfers, err := p.GetAllTransfersByTransaction(context.Background(), "0xtx")
+	if !errors.Is(err, types.ErrHistoryPruned) || len(transfers) != 0 {
+		t.Fatalf("transfers: %d rows, err %v; want 0 rows and ErrHistoryPruned", len(transfers), err)
+	}
+
+	rows, next, err := p.GetLogsByTransactionPage(context.Background(), "0xtx", "terminal", 50)
+	if !errors.Is(err, types.ErrHistoryPruned) || len(rows) != 0 || next != "" {
+		t.Fatalf("page: %d rows, next %q, err %v; want none and ErrHistoryPruned", len(rows), next, err)
+	}
+}
+
+// Other OutOfRange reasons and other codes stay errors.
+func TestTxScopedOtherErrorsAreNotPruned(t *testing.T) {
+	other, _ := status.New(codes.OutOfRange, "x").WithDetails(&errdetails.ErrorInfo{Reason: "SOMETHING_ELSE"})
+	for _, e := range []error{other.Err(), status.Error(codes.Unavailable, "down"), errors.New("plain")} {
+		p := setupProvider(t, &fakeIndexer{listLogs: func(*indexerv1.ListLogsRequest) (*indexerv1.ListLogsResponse, error) { return nil, e }})
+		if _, err := p.GetAllLogsByTransaction(context.Background(), "0xtx"); err == nil || errors.Is(err, types.ErrHistoryPruned) {
+			t.Errorf("%v: err %v, want a plain failure", e, err)
+		}
+		if _, _, err := p.GetLogsByTransactionPage(context.Background(), "0xtx", "", 50); err == nil || errors.Is(err, types.ErrHistoryPruned) {
+			t.Errorf("%v: page err %v, want a plain failure", e, err)
+		}
+	}
+	// A bare OutOfRange (no details attached) is the pruned answer too.
+	p := setupProvider(t, &fakeIndexer{listLogs: func(*indexerv1.ListLogsRequest) (*indexerv1.ListLogsResponse, error) {
+		return nil, status.Error(codes.OutOfRange, "history pruned before block 900")
+	}})
+	if _, err := p.GetAllLogsByTransaction(context.Background(), "0xtx"); !errors.Is(err, types.ErrHistoryPruned) {
+		t.Errorf("bare OutOfRange: err %v, want ErrHistoryPruned", err)
+	}
+}
+
+// rawOutOfRange is an OutOfRange status whose one detail is a
+// google.rpc.ErrorInfo carrying reason, written as raw wire bytes in an Any,
+// the way it arrives from the indexer. Nothing here builds an
+// errdetails.ErrorInfo, so the result does not depend on which packages the
+// test binary happens to register.
+func rawOutOfRange(reason string) error {
+	b := protowire.AppendTag(nil, 1, protowire.BytesType) // ErrorInfo.reason
+	b = protowire.AppendString(b, reason)
+	b = protowire.AppendTag(b, 2, protowire.BytesType) // ErrorInfo.domain
+	b = protowire.AppendString(b, "indexer.ops")
+	return status.ErrorProto(&spb.Status{
+		Code:    int32(codes.OutOfRange),
+		Message: "out of range",
+		Details: []*anypb.Any{{TypeUrl: "type.googleapis.com/google.rpc.ErrorInfo", Value: b}},
+	})
+}
+
+// asHistoryPruned reads the reason from the detail itself: HISTORY_PRUNED is
+// pruned history, any other reason (or an unreadable ErrorInfo) is a plain
+// OutOfRange, and other details are skipped.
+func TestAsHistoryPrunedReadsTheReason(t *testing.T) {
+	if err := asHistoryPruned(rawOutOfRange("HISTORY_PRUNED")); !errors.Is(err, types.ErrHistoryPruned) {
+		t.Errorf("HISTORY_PRUNED: err %v, want ErrHistoryPruned", err)
+	}
+	for _, reason := range []string{"SOMETHING_ELSE", "CURSOR_OUT_OF_RANGE", ""} {
+		if err := asHistoryPruned(rawOutOfRange(reason)); errors.Is(err, types.ErrHistoryPruned) || status.Code(err) != codes.OutOfRange {
+			t.Errorf("reason %q: err %v, want the OutOfRange as is", reason, err)
+		}
+	}
+	garbled := status.ErrorProto(&spb.Status{
+		Code:    int32(codes.OutOfRange),
+		Details: []*anypb.Any{{TypeUrl: "type.googleapis.com/google.rpc.ErrorInfo", Value: []byte{0xff, 0xff}}},
+	})
+	if err := asHistoryPruned(garbled); errors.Is(err, types.ErrHistoryPruned) {
+		t.Errorf("unreadable ErrorInfo: err %v, want the OutOfRange as is", err)
+	}
+	other := status.ErrorProto(&spb.Status{
+		Code:    int32(codes.OutOfRange),
+		Details: []*anypb.Any{{TypeUrl: "type.googleapis.com/google.rpc.DebugInfo", Value: nil}},
+	})
+	if err := asHistoryPruned(other); !errors.Is(err, types.ErrHistoryPruned) {
+		t.Errorf("OutOfRange with only a non-ErrorInfo detail: err %v, want ErrHistoryPruned", err)
 	}
 }

@@ -131,7 +131,8 @@ const DefaultMaxSteps = 250
 const maxRawItems = 10_000
 
 // Input is everything Build reads. Contracts and Tokens are keyed by lower-case address
-// and may be missing entries: an address without metadata is shown by its short form.
+// and may be missing entries (or nil ones): an address without metadata is shown by its
+// short form.
 type Input struct {
 	// InternalUnavailable is set when the internal calls could not be read, as opposed
 	// to there being none recorded.
@@ -139,6 +140,10 @@ type Input struct {
 	// Partial is set when the internal calls, logs or token transfers were cut at
 	// types.MaxTxScopedRows, so counts are lower bounds.
 	Partial bool
+	// HistoryPruned is set when a list ended at history the indexer pruned
+	// (types.ErrHistoryPruned): rows past that point are gone, so the flow and
+	// its counts are partial.
+	HistoryPruned bool
 
 	Tx        types.Transaction
 	Internal  []types.InternalTransaction
@@ -275,7 +280,7 @@ build:
 	}
 	flow.Steps = steps
 	flow.Participants = n.participants(steps)
-	flow.Summary = summary(in.Tx, frames, logs, in.Transfers, n, opts.Currency, in.Partial)
+	flow.Summary = summary(in.Tx, frames, logs, in.Transfers, n, opts.Currency, in.Partial || in.HistoryPruned)
 	flow.Notes = notes(in, flow, len(logs) > 0, n)
 	return flow
 }

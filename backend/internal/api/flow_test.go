@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -92,4 +93,24 @@ func TestHandleGetTransactionFlow(t *testing.T) {
 			t.Fatalf("status %d", w.Code)
 		}
 	})
+}
+
+// A provider failure is logged, not echoed: in privacy mode its text can quote
+// the proxy URL with the impersonated user and org.
+func TestHandleGetTransactionFlowDoesNotEchoProviderError(t *testing.T) {
+	secret := errors.New(`Get "http://privacy-proxy:8080/explorer/tx/` + flowTestHash + `?user=alice&org=acme": EOF`)
+	s := &Server{provider: &flowStub{txErr: secret}}
+	w := httptest.NewRecorder()
+	s.handleGetTransactionFlow(w, hpChiReq(http.MethodGet, "/", map[string]string{"hash": flowTestHash}))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500", w.Code)
+	}
+	for _, leak := range []string{"privacy-proxy", "alice", "acme", flowTestHash} {
+		if strings.Contains(w.Body.String(), leak) {
+			t.Errorf("body echoes %q: %s", leak, w.Body.String())
+		}
+	}
+	if !strings.Contains(w.Body.String(), txflow.ErrFlowUnavailable) {
+		t.Errorf("body %s, want the generic message", w.Body.String())
+	}
 }

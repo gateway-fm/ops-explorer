@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"explorer/internal/types"
 	"explorer/pkg/log"
@@ -52,21 +53,28 @@ func Load(ctx context.Context, src Source, hash string, opts Options) (*Flow, er
 	}
 
 	in := Input{Tx: *tx}
+	// A list the indexer pruned part of ends there: keep the rows read and
+	// note that the flow is partial (types.ErrHistoryPruned).
+	var pruned atomic.Bool
+	keepPruned := func(e error) error {
+		if errors.Is(e, types.ErrHistoryPruned) {
+			pruned.Store(true)
+			return nil
+		}
+		return e
+	}
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		var e error
 		in.Internal, e = src.GetAllInternalTransactionsByTx(gctx, tx.Hash)
+		e = keepPruned(e)
 		if e != nil && gctx.Err() == nil {
 			// Degrade to events and transfers, but leave the operator a trace of why.
 			// P-3: no transaction hash, and no address or hash left in the error
 			// text either (a transport error quotes the request URL, which carries it).
 			// In privacy mode that URL can also name an impersonated user and their
 			// organisation, so only the error's type is logged there.
-			reason := log.RedactIdentifiers(e.Error())
-			if log.RedactHTTPPaths {
-				reason = fmt.Sprintf("%T", e)
-			}
-			log.Warn("transaction flow: internal calls could not be read", "error", reason)
+			log.Warn("transaction flow: internal calls could not be read", "error", RedactedError(e))
 			in.InternalUnavailable, in.Internal = true, nil
 			return nil
 		}
@@ -75,23 +83,42 @@ func Load(ctx context.Context, src Source, hash string, opts Options) (*Flow, er
 	g.Go(func() error {
 		var e error
 		in.Logs, e = src.GetAllLogsByTransaction(gctx, tx.Hash)
-		return e
+		return keepPruned(e)
 	})
 	g.Go(func() error {
 		var e error
 		in.Transfers, e = src.GetAllTransfersByTransaction(gctx, tx.Hash)
-		return e
+		return keepPruned(e)
 	})
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
+	in.HistoryPruned = pruned.Load()
 	return FromData(ctx, src, in, opts), nil
 }
+
+// RedactedError is a provider error in a form safe to log: no address or hash
+// left in its text (a transport error quotes the request URL, which carries
+// them), and, in privacy mode (log.RedactHTTPPaths), only the error's type,
+// since that URL can also name an impersonated user and their organisation.
+func RedactedError(err error) string {
+	if log.RedactHTTPPaths {
+		return fmt.Sprintf("%T", err)
+	}
+	return log.RedactIdentifiers(err.Error())
+}
+
+// ErrFlowUnavailable is the message a /flow handler returns for a data-source
+// failure. The failure itself is logged (RedactedError), never echoed.
+const ErrFlowUnavailable = "the transaction flow could not be read just now; try again in a few seconds"
 
 // FromData builds the flow from a transaction's internal calls, logs and token
 // transfers that the caller has already read (Tx, Internal, Logs, Transfers and
 // InternalUnavailable), so a page that shows those lists does not read them twice.
-// It looks up contract and token metadata itself.
+// It looks up contract and token metadata itself, except for tokens already in
+// in.Tokens: a caller that looked tokens up for its own page passes that map
+// (lower-case address keys; a nil value means looked up and not found) and those
+// addresses are not read again.
 func FromData(ctx context.Context, src Source, in Input, opts Options) *Flow {
 	// The indexer reads stop at exactly MaxTxScopedRows; a source that returns more did
 	// not cut anything.
@@ -142,6 +169,14 @@ func lookupMetadata(ctx context.Context, src Source, in Input) (map[string]*type
 	var mu sync.Mutex
 	contracts := map[string]*types.Contract{}
 	tokens := map[string]*types.Token{}
+	known := map[string]bool{}
+	for k, t := range in.Tokens {
+		k = strings.ToLower(k)
+		known[k] = true
+		if t != nil {
+			tokens[k] = t
+		}
+	}
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(lookupConcurrent)
 	for _, a := range addrs {
@@ -152,7 +187,7 @@ func lookupMetadata(ctx context.Context, src Source, in Input) (map[string]*type
 				contracts[a] = c
 				mu.Unlock()
 			}
-			if !tokenAddrs[a] {
+			if !tokenAddrs[a] || known[a] {
 				return nil
 			}
 			t, err := src.GetToken(gctx, a)

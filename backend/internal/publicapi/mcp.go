@@ -60,13 +60,15 @@ func (s *Server) SetMCPKeyHashes(list string) error {
 	return nil
 }
 
-// MCPEnabled reports whether any MCP key is configured.
-func (s *Server) MCPEnabled() bool { return len(s.mcpKeys) > 0 }
+// MCPEnabled reports whether /mcp is served: agent endpoints on and at
+// least one key configured.
+func (s *Server) MCPEnabled() bool { return s.AgentEndpointsEnabled() && len(s.mcpKeys) > 0 }
 
 // mcpRequest is what a tool needs from the HTTP request that carried it.
 type mcpRequest struct {
-	base string          // origin for page links
-	ctx  context.Context // the request's own context
+	base  string          // origin for page links
+	ctx   context.Context // the request's own context
+	keyID string          // fingerprint of the key used (mcpKeyFingerprint)
 }
 
 type mcpRequestKey struct{}
@@ -97,7 +99,8 @@ func (s *Server) mcpAuth(next http.Handler) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if !s.mcpKeyValid(r.Header.Get("Authorization")) {
+		keyID, ok := s.mcpKeyValid(r.Header.Get("Authorization"))
+		if !ok {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="mcp"`)
 			writeError(w, "an API key is required: send Authorization: Bearer <key>", http.StatusUnauthorized)
 			return
@@ -125,23 +128,36 @@ func (s *Server) mcpAuth(next http.Handler) http.Handler {
 		// Tool results link to the explorer's pages on the origin the
 		// client called, as the `/llm.md` pages do. The SDK runs tools on a
 		// context without the request's cancellation; mcpRender restores it.
-		ctx := context.WithValue(r.Context(), mcpRequestKey{}, mcpRequest{base: s.baseURL(r), ctx: r.Context()})
+		ctx := context.WithValue(r.Context(), mcpRequestKey{}, mcpRequest{base: s.baseURL(r), ctx: r.Context(), keyID: keyID})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-func (s *Server) mcpKeyValid(header string) bool {
+// mcpKeyValid reports whether the header carries an accepted key and, if so,
+// the key's fingerprint for the logs.
+func (s *Server) mcpKeyValid(header string) (keyID string, ok bool) {
 	scheme, key, ok := strings.Cut(header, " ")
 	key = strings.TrimSpace(key)
 	if !ok || !strings.EqualFold(scheme, "Bearer") || key == "" {
-		return false
+		return "", false
 	}
 	sum := sha256.Sum256([]byte(key))
 	match := 0
 	for _, h := range s.mcpKeys {
 		match |= subtle.ConstantTimeCompare(sum[:], h)
 	}
-	return match == 1
+	if match != 1 {
+		return "", false
+	}
+	return mcpKeyFingerprint(sum[:]), true
+}
+
+// mcpKeyFingerprint is the first 8 hex characters of a key's configured
+// SHA-256 digest: enough to tell the configured keys apart in the logs (and
+// to find the digest to remove when revoking one), and nothing an attacker
+// can use, since the digest is not a key.
+func mcpKeyFingerprint(digest []byte) string {
+	return hex.EncodeToString(digest[:4])
 }
 
 // --- Tools ---
@@ -318,11 +334,13 @@ func (s *Server) mcpRender(ctx context.Context, tool string, page mdPageFunc, id
 	// renderer must fail this call, not the process.
 	defer func() {
 		if r := recover(); r != nil {
-			log.Error("mcp tool panicked", "tool", tool, "panic", fmt.Sprint(r))
+			log.Error("mcp tool panicked", "tool", tool, "panic", fmt.Sprint(r), "key", mcpKeyIDOf(ctx))
 			res = mcpResult(mcpUnavailable, true)
 		}
 	}()
 	req, _ := ctx.Value(mcpRequestKey{}).(mcpRequest)
+	// One line per call, with the key that made it, for audit and revocation.
+	log.Info("mcp tool call", "tool", tool, "key", req.keyID)
 	ctx, cancel := context.WithTimeout(ctx, mcpToolTimeout)
 	defer cancel()
 	if req.ctx != nil {
@@ -339,10 +357,15 @@ func (s *Server) mcpRender(ctx context.Context, tool string, page mdPageFunc, id
 		if me := expectedMDError(err); me != nil {
 			return mcpResult(mdErrorText(me), true), nil, nil
 		}
-		log.Error("mcp tool failed", "tool", tool, "argument", id, "error", err)
+		log.Error("mcp tool failed", "tool", tool, "argument", id, "error", err, "key", req.keyID)
 		return mcpResult(mcpUnavailable, true), nil, nil
 	}
 	return mcpResult(d.String(), false), nil, nil
+}
+
+func mcpKeyIDOf(ctx context.Context) string {
+	req, _ := ctx.Value(mcpRequestKey{}).(mcpRequest)
+	return req.keyID
 }
 
 const mcpUnavailable = "# Temporarily unavailable\n\nThe explorer could not read this data just now. Try again in a few seconds.\n"
