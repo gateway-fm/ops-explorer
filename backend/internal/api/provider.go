@@ -394,6 +394,11 @@ type ContractCacheInvalidator interface {
 
 var errProviderNotFound = errors.New("provider resource not found")
 
+// errProviderBadRequest wraps a 400 from the Open Privacy Suite: the suite
+// rejected the read as invalid, so the explorer answers 400 too. The wrapped
+// detail is for the server log only.
+var errProviderBadRequest = errors.New("provider rejected the request")
+
 // CallerScoped marks ProxyDataProvider as caller-scoped. It sets a per-caller
 // Authorization bearer from request context (see doRequest), so its responses
 // are RBAC-redacted per caller and must never be shared via a cache.
@@ -436,6 +441,10 @@ func (p *ProxyDataProvider) doRequest(ctx context.Context, method, path string, 
 	}()
 	if resp.StatusCode == http.StatusNotFound {
 		return errProviderNotFound
+	}
+	if resp.StatusCode == http.StatusBadRequest {
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("%w: status 400: %s", errProviderBadRequest, string(bodyBytes))
 	}
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)

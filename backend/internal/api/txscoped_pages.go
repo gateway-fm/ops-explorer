@@ -31,9 +31,10 @@ func TxScopedPageParams(r *http.Request) (cursor string, limit int) {
 }
 
 // TxScopedPageStatus is the HTTP status for a failed page read: 400 for a
-// cursor the source rejects, 500 otherwise.
+// request the source rejects (a bad cursor, an indexer InvalidArgument, or a
+// 400 from the Open Privacy Suite), 500 otherwise.
 func TxScopedPageStatus(err error) int {
-	if errors.Is(err, ErrBadCursor) || status.Code(err) == codes.InvalidArgument {
+	if errors.Is(err, ErrBadCursor) || errors.Is(err, errProviderBadRequest) || status.Code(err) == codes.InvalidArgument {
 		return http.StatusBadRequest
 	}
 	return http.StatusInternalServerError
