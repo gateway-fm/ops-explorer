@@ -651,8 +651,8 @@ export const api = {
   // predeploy the indexer never saw created. Any other failure (such as an
   // unreadable verification status) rejects, so callers can show "unknown"
   // instead of "no record".
-  getContract: (address: string): Promise<Contract | null> =>
-    fetchAPI<Contract>(`/addresses/${address}/contract`).catch((e: unknown) => {
+  getContract: (address: string, signal?: AbortSignal): Promise<Contract | null> =>
+    fetchAPI<Contract>(`/addresses/${address}/contract`, { signal }).catch((e: unknown) => {
       if (e instanceof Error && e.message === 'API error: 404') return null;
       throw e;
     }),
@@ -693,8 +693,8 @@ export const api = {
   search: (query: string) =>
     fetchAPI<{ type: string; data: unknown }>(`/search?q=${encodeURIComponent(query)}`),
 
-  searchSuggestions: (query: string) =>
-    fetchAPI<SearchSuggestionsResponse>(`/search/suggestions?q=${encodeURIComponent(query)}`),
+  searchSuggestions: (query: string, signal?: AbortSignal) =>
+    fetchAPI<SearchSuggestionsResponse>(`/search/suggestions?q=${encodeURIComponent(query)}`, { signal }),
 
   getTransactionHistory: (interval = 60, limit = 30) => {
     const params = new URLSearchParams({ interval: String(interval), limit: String(limit) });

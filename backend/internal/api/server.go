@@ -385,6 +385,11 @@ func (s *Server) corsAllowOriginFunc() func(string) bool {
 }
 
 func (s *Server) setupRoutes() {
+	// Privacy mode: no /api response may be cached outside OPS. Mounted first
+	// so every later middleware and handler writes through it.
+	if s.inPrivacyMode() {
+		s.router.Use(privacyNoStore)
+	}
 	s.router.Use(log.HTTPMiddleware)
 	s.router.Use(middleware.Recoverer)
 	s.router.Use(middleware.Timeout(30 * time.Second))
