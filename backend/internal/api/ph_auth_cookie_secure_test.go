@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"explorer/internal/auth"
 )
@@ -16,7 +17,7 @@ import (
 //   - "true"  -> always Secure
 //   - "false" -> never Secure
 //   - "auto"  -> Secure only when the request is actually HTTPS (r.TLS set) or
-//                X-Forwarded-Proto: https is present (trusted-proxy case).
+//     X-Forwarded-Proto: https is present (trusted-proxy case).
 func TestCookieSecure(t *testing.T) {
 	newReq := func(xfp string, tls bool) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/api/auth/status", nil)
@@ -61,7 +62,9 @@ func TestCookieSecure(t *testing.T) {
 // cookieSecure — here, mode "true" forces Secure even over plain HTTP (the
 // privacy-mode default), proving the inline spoofable-header logic was replaced.
 func TestAuthCallback_ForcesSecureCookiesWhenConfigured(t *testing.T) {
-	mockSrv := newMockTokenServer("access-tok", "refresh-tok")
+	access := makeTestJWT("did:example:access", time.Now().Add(time.Hour))
+	refresh := makeTestJWT("did:example:refresh", time.Now().Add(time.Hour))
+	mockSrv := newMockTokenServer(access, refresh)
 	defer mockSrv.Close()
 
 	ssoClient := auth.NewSSOClient(mockSrv.URL, mockSrv.URL, "client-id", "", "http://redirect")

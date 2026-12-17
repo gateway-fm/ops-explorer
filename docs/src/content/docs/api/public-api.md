@@ -255,6 +255,8 @@ The API uses two pagination styles depending on the endpoint.
 
 Pass the `nextCursor` value as the `before` parameter to get the next page.
 
+When the indexer keeps only recent history (`PRUNE_RETAIN_BLOCKS`) and an address's transactions or token transfers reach the pruned part, the list ends there: `hasMore` is `false` and `historyPruned` is `true`. A block the indexer has pruned answers 404.
+
 **Offset pagination** (transactions, tokens, accounts, etc.):
 
 ```json

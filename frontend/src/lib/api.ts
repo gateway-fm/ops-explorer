@@ -651,8 +651,8 @@ export const api = {
   // predeploy the indexer never saw created. Any other failure (such as an
   // unreadable verification status) rejects, so callers can show "unknown"
   // instead of "no record".
-  getContract: (address: string): Promise<Contract | null> =>
-    fetchAPI<Contract>(`/addresses/${address}/contract`).catch((e: unknown) => {
+  getContract: (address: string, signal?: AbortSignal): Promise<Contract | null> =>
+    fetchAPI<Contract>(`/addresses/${address}/contract`, { signal }).catch((e: unknown) => {
       if (e instanceof Error && e.message === 'API error: 404') return null;
       throw e;
     }),
@@ -693,8 +693,8 @@ export const api = {
   search: (query: string) =>
     fetchAPI<{ type: string; data: unknown }>(`/search?q=${encodeURIComponent(query)}`),
 
-  searchSuggestions: (query: string) =>
-    fetchAPI<SearchSuggestionsResponse>(`/search/suggestions?q=${encodeURIComponent(query)}`),
+  searchSuggestions: (query: string, signal?: AbortSignal) =>
+    fetchAPI<SearchSuggestionsResponse>(`/search/suggestions?q=${encodeURIComponent(query)}`, { signal }),
 
   getTransactionHistory: (interval = 60, limit = 30) => {
     const params = new URLSearchParams({ interval: String(interval), limit: String(limit) });
@@ -817,40 +817,16 @@ export const api = {
   getGrantActivityLogs: (grantId: string, limit = 25, offset = 0, signal?: AbortSignal) =>
     fetchAPI<ActivityLogsResponse>(`/privacy/grant/${encodeURIComponent(grantId)}/activity?limit=${limit}&offset=${offset}`, { signal }),
 
-  // ETH address linking endpoints (proxied through backend to privacy-proxy)
+  // Linked addresses are read through OPS.
   eth: {
     getLinkedAddresses: () =>
       fetchAPI<{ addresses: LinkedAddress[] }>('/eth/addresses'),
-
-    createLinkChallenge: () =>
-      fetchAPI<{ nonce: string; message: string }>('/eth/link/challenge', {
-        method: 'POST',
-      }),
-
-    verifyLink: (nonce: string, address: string, signature: string) =>
-      fetchAPI<{ message: string; address: string }>('/eth/link/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nonce, address, signature }),
-      }),
-
-    unlinkAddress: async (address: string) => {
-      const res = await fetch(`${API_BASE}/eth/addresses/${encodeURIComponent(address.toLowerCase())}`, {
-        method: 'DELETE',
-        credentials: 'include',
-        headers: defaultHeaders(),
-      });
-      if (!res.ok) {
-        throw new Error(`API error: ${res.status}`);
-      }
-      return res.json() as Promise<{ success: boolean }>;
-    },
   },
 
   // Auth endpoints
   auth: {
     status: () =>
-      fetchAPI<{ enabled?: boolean; authenticated: boolean; did?: string; expires_at?: number }>('/auth/status'),
+      fetchAPI<{ enabled?: boolean; authenticated: boolean; did?: string; expires_at?: number; wallet_management_url?: string }>('/auth/status'),
 
     logout: async () => {
       const res = await fetch(`${API_BASE}/auth/logout`, {

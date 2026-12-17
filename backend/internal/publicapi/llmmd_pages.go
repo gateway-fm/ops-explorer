@@ -297,6 +297,10 @@ const mdStatsUnavailable = "Network totals are unavailable right now."
 // and logs when its block is pruned from the index.
 const mdPrunedList = "Not available: this transaction's block is no longer kept in the explorer's index."
 
+// mdOlderHistoryPruned ends an address list that reached history the index has
+// pruned (types.ErrHistoryPruned).
+const mdOlderHistoryPruned = "Older entries are no longer kept in the explorer's index (older history is pruned)."
+
 // mdHistoryPrunedLists heads a transaction's lists when one of them ended at
 // history the index has pruned (types.ErrHistoryPruned).
 const mdHistoryPrunedLists = "Part of this transaction's history is no longer kept in the explorer's index (older history is pruned), so the token transfers, internal transactions and logs below may be incomplete."
@@ -466,6 +470,9 @@ func (s *Server) mdBlock(ctx context.Context, d *mdDoc, id string, _ url.Values)
 		}
 		block, err = s.provider.GetBlock(ctx, n)
 	}
+	if errors.Is(err, types.ErrHistoryPruned) {
+		return mdNotFound("Block " + mdText(id) + " is no longer kept in the explorer's index (older history is pruned).")
+	}
 	if err != nil {
 		return err
 	}
@@ -473,6 +480,9 @@ func (s *Server) mdBlock(ctx context.Context, d *mdDoc, id string, _ url.Values)
 		return mdNotFound("No block " + mdText(id) + " on this chain (yet).")
 	}
 	txs, err := s.provider.GetTransactionsByBlock(ctx, block.Number)
+	if errors.Is(err, types.ErrHistoryPruned) {
+		return mdNotFound("Block " + mdText(id) + " is no longer kept in the explorer's index (older history is pruned).")
+	}
 	if err != nil {
 		return err
 	}
@@ -812,6 +822,7 @@ func (s *Server) mdAddress(ctx context.Context, d *mdDoc, id string, q url.Value
 		code     []byte
 		balances []types.Balance
 		txs      []types.Transaction
+		txPruned bool
 		next     string
 		token    *types.Token
 		contract *types.Contract
@@ -823,6 +834,9 @@ func (s *Server) mdAddress(ctx context.Context, d *mdDoc, id string, q url.Value
 	g.Go(func() (err error) { balances, err = s.provider.GetTokenBalances(gctx, address); return err })
 	g.Go(func() (err error) {
 		txs, next, err = s.provider.GetTransactionsByAddress(gctx, address, mdListSize, cursor, nil)
+		if errors.Is(err, types.ErrHistoryPruned) {
+			txPruned, err = true, nil
+		}
 		return err
 	})
 	// Optional: whether this address is a token contract.
@@ -944,6 +958,9 @@ func (s *Server) mdAddress(ctx context.Context, d *mdDoc, id string, q url.Value
 		d.h2("Recent transactions")
 	}
 	s.txTable(d, txs, true)
+	if txPruned {
+		d.para(mdOlderHistoryPruned)
+	}
 	if next != "" {
 		d.para("[Older transactions](" + d.urlQ("/address/"+address, "cursor="+url.QueryEscape(next)) + ")")
 	}
@@ -956,7 +973,8 @@ func (s *Server) mdAddress(ctx context.Context, d *mdDoc, id string, q url.Value
 func (s *Server) mdAddressTransfers(ctx context.Context, d *mdDoc, address string, q url.Values) error {
 	cursor := q.Get("cursor")
 	transfers, next, err := s.provider.GetTransfersByAddress(ctx, address, mdListSize, cursor, nil)
-	if err != nil {
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
 		return err
 	}
 	addrs := make([]string, 0, len(transfers))
@@ -970,6 +988,9 @@ func (s *Server) mdAddressTransfers(ctx context.Context, d *mdDoc, address strin
 		d.para("None.")
 	} else {
 		s.transfersTable(d, transfers, meta, true)
+	}
+	if pruned {
+		d.para(mdOlderHistoryPruned)
 	}
 	if next != "" {
 		d.para("[Older transfers](" + d.urlQ("/address/"+address, "tab=transfers&cursor="+url.QueryEscape(next)) + ")")

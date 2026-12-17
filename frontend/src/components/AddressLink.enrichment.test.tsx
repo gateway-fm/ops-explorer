@@ -18,10 +18,7 @@ vi.mock('../lib/api', async (importOriginal) => {
   return { ...orig, api: { ...orig.api, getContract: (a: string) => getContract(a) } };
 });
 
-// A fresh QueryClient per render, as after a navigation that remounts the
-// page: only the module-level name cache in useContractName survives.
-function r(ui: ReactElement) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function r(ui: ReactElement, queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
@@ -62,28 +59,28 @@ describe('AddressLink fallback lookup (no row info)', () => {
 
   it('does not cache a failed lookup as "no name"', async () => {
     const addr = '0x' + '3'.repeat(40);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     getContract.mockRejectedValueOnce(new Error('API error: 500'));
-    const first = r(<AddressLink address={addr} full />);
-    await waitFor(() => expect(getContract).toHaveBeenCalledTimes(1));
+    const first = r(<AddressLink address={addr} full />, client);
+    await waitFor(() => expect(client.getQueryState(['contractName', addr])?.status).toBe('error'));
     first.unmount();
 
     // The outage is over: the next mount asks again and shows the name.
     getContract.mockResolvedValueOnce(verified('Registry'));
-    r(<AddressLink address={addr} full />);
+    r(<AddressLink address={addr} full />, client);
     expect(await screen.findByText('(Registry)')).toBeInTheDocument();
     expect(getContract).toHaveBeenCalledTimes(2);
   });
 
   it('caches "no contract record" (404 resolves null) and does not ask again', async () => {
     const addr = '0x' + '4'.repeat(40);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     getContract.mockResolvedValueOnce(null);
-    const first = r(<AddressLink address={addr} full />);
-    await waitFor(() => expect(getContract).toHaveBeenCalledTimes(1));
-    // Let the query settle and write the cache before unmounting.
-    await new Promise((res) => setTimeout(res, 0));
+    const first = r(<AddressLink address={addr} full />, client);
+    await waitFor(() => expect(client.getQueryData(['contractName', addr])).toBeNull());
     first.unmount();
 
-    r(<AddressLink address={addr} full />);
+    r(<AddressLink address={addr} full />, client);
     await new Promise((res) => setTimeout(res, 0));
     expect(getContract).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('link')).toHaveTextContent(addr);

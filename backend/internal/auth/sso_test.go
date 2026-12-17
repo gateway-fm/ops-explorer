@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,39 @@ import (
 	"net/url"
 	"testing"
 )
+
+func scopedTestToken(subject string) string {
+	payload, _ := json.Marshal(JWTClaims{Subject: subject, Audience: []string{explorerReadAudience}})
+	return "e30." + base64.RawURLEncoding.EncodeToString(payload) + ".signature"
+}
+
+func TestSSORejectsTokensWithoutExplorerScope(t *testing.T) {
+	payload, err := json.Marshal(JWTClaims{Subject: "did:example:legacy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyToken := "e30." + base64.RawURLEncoding.EncodeToString(payload) + ".signature"
+	cases := map[string]OAuthTokenResponse{
+		"unscoped access token":  {AccessToken: legacyToken, RefreshToken: scopedTestToken("refresh")},
+		"unscoped refresh token": {AccessToken: scopedTestToken("access"), RefreshToken: legacyToken},
+	}
+	for name, tokens := range cases {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				json.NewEncoder(w).Encode(tokens)
+			}))
+			defer server.Close()
+			client := NewSSOClient(server.URL, server.URL, "explorer", "", "http://localhost/callback")
+
+			if _, err := client.ExchangeCode(t.Context(), "test-code"); err == nil {
+				t.Fatal("expected the code exchange to reject an unscoped token")
+			}
+			if _, err := client.RefreshTokens(t.Context(), scopedTestToken("previous")); err == nil {
+				t.Fatal("expected refresh to reject an unscoped token")
+			}
+		})
+	}
+}
 
 func TestGenerateAndValidateState(t *testing.T) {
 	c := &SSOClient{
@@ -147,14 +181,14 @@ func TestIsEnabled(t *testing.T) {
 func TestRefreshTokens_Success(t *testing.T) {
 	wantRefresh := "old-refresh-token"
 	respPayload := RefreshResponse{
-		AccessToken:  "new-access-token",
-		RefreshToken: "new-refresh-token",
+		AccessToken:  scopedTestToken("access"),
+		RefreshToken: scopedTestToken("refresh"),
 		TokenType:    "Bearer",
 		ExpiresIn:    300,
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/refresh" {
+		if r.URL.Path != "/oauth/refresh" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
 		if r.Method != http.MethodPost {
@@ -330,7 +364,7 @@ func TestExchangeCode_ClientAuthHeader(t *testing.T) {
 				gotAuth = r.Header.Get("Authorization")
 				w.Header().Set("Content-Type", "application/json")
 				json.NewEncoder(w).Encode(OAuthTokenResponse{
-					AccessToken: "access-tok",
+					AccessToken: scopedTestToken("access"),
 					TokenType:   "Bearer",
 					ExpiresIn:   3600,
 				})
