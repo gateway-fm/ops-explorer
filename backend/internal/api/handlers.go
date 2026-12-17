@@ -256,7 +256,7 @@ func (s *Server) handleGetBlock(w http.ResponseWriter, r *http.Request) {
 
 	block, err := s.provider.GetBlock(ctx, number)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "block")
 		return
 	}
 
@@ -274,7 +274,7 @@ func (s *Server) handleGetBlock(w http.ResponseWriter, r *http.Request) {
 
 	txs, err := s.provider.GetTransactionsByBlock(ctx, number)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "block")
 		return
 	}
 
@@ -294,7 +294,7 @@ func (s *Server) handleGetBlockInternalTxs(w http.ResponseWriter, r *http.Reques
 
 	internalTxs, err := s.provider.GetInternalTransactionsByBlock(r.Context(), number)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "block")
 		return
 	}
 
@@ -455,7 +455,7 @@ func (s *Server) handleGetTransaction(w http.ResponseWriter, r *http.Request) {
 			}
 			tx = nil
 		} else {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeReadError(w, err, "transaction")
 			return
 		}
 	}
@@ -468,7 +468,15 @@ func (s *Server) handleGetTransaction(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if err := s.provider.IndexBlock(ctx, *blockNumber); err != nil {
-			http.Error(w, "failed to index block: "+err.Error(), http.StatusInternalServerError)
+			// The node has the transaction but the index does not (not indexed
+			// yet, or pruned). A provider that cannot index on demand answers as
+			// the public API does: 404.
+			if errors.Is(err, ErrOnDemandIndexingUnavailable) {
+				http.Error(w, "transaction not found in the explorer's index", http.StatusNotFound)
+				return
+			}
+			log.Warn("on-demand block indexing failed", "block", *blockNumber, "error", LogSafeError(err))
+			http.Error(w, "failed to index block", http.StatusInternalServerError)
 			return
 		}
 
@@ -546,8 +554,12 @@ func (s *Server) handleGetAddressTransactions(w http.ResponseWriter, r *http.Req
 	beforeBlock := parseBeforeBlock(r)
 
 	txs, nextCursor, err := s.provider.GetTransactionsByAddress(r.Context(), address, limit, cursor, beforeBlock)
+	if errors.Is(err, types.ErrHistoryPruned) {
+		writeJSON(w, prunedPage[types.Transaction]())
+		return
+	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "address transactions")
 		return
 	}
 
@@ -624,8 +636,12 @@ func (s *Server) handleGetAddressTransfers(w http.ResponseWriter, r *http.Reques
 	beforeBlock := parseBeforeBlock(r)
 
 	transfers, nextCursor, err := s.provider.GetTransfersByAddress(r.Context(), address, limit, cursor, beforeBlock)
+	if errors.Is(err, types.ErrHistoryPruned) {
+		writeJSON(w, prunedPage[types.TokenTransfer]())
+		return
+	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "address transfers")
 		return
 	}
 
@@ -638,13 +654,22 @@ func (s *Server) handleGetTransactionTransfers(w http.ResponseWriter, r *http.Re
 		hash = "0x" + hash
 	}
 
-	transfers, err := s.provider.GetTransfersByTransaction(r.Context(), hash)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := TxScopedPageParams(r)
+	transfers, next, err := s.provider.GetTransfersByTransactionPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		http.Error(w, err.Error(), TxScopedPageStatus(err))
 		return
 	}
 
-	writeJSON(w, transfers)
+	if transfers == nil {
+		transfers = []types.TokenTransfer{}
+	}
+
+	page := cursorPage(transfers, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request) {
@@ -653,9 +678,12 @@ func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request
 		hash = "0x" + hash
 	}
 
-	logs, err := s.provider.GetLogsByTransaction(r.Context(), hash)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := TxScopedPageParams(r)
+	logs, next, err := s.provider.GetLogsByTransactionPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		http.Error(w, err.Error(), TxScopedPageStatus(err))
 		return
 	}
 
@@ -663,7 +691,9 @@ func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request
 		logs = []types.Log{}
 	}
 
-	writeJSON(w, logs)
+	page := cursorPage(logs, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 func (s *Server) handleGetAccounts(w http.ResponseWriter, r *http.Request) {
@@ -883,6 +913,24 @@ func parseCursor(r *http.Request) string {
 // A nil page is normalized to an empty slice so Data marshals as [] rather than
 // null (PaginatedResponse.Data has no omitempty and the frontend treats it as
 // T[]); this mirrors publicapi.cursorPage.
+// prunedPage is a list that ended at history the indexer has pruned: no rows,
+// no next page, and historyPruned set, as a transaction's lists answer.
+func prunedPage[T any]() types.PaginatedResponse[T] {
+	page := cursorPage[T](nil, "")
+	page.HistoryPruned = true
+	return page
+}
+
+// writeReadError answers a failed provider read with ReadErrorAnswer: a fixed
+// message, never the source's error text. A 500's cause is logged.
+func writeReadError(w http.ResponseWriter, err error, what string) {
+	code, msg := ReadErrorAnswer(err, what)
+	if code == http.StatusInternalServerError {
+		log.Warn("explorer read failed", "what", what, "error", LogSafeError(err))
+	}
+	http.Error(w, msg, code)
+}
+
 func cursorPage[T any](items []T, nextCursor string) types.PaginatedResponse[T] {
 	if items == nil {
 		items = []T{}
@@ -1257,9 +1305,12 @@ func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.
 		hash = "0x" + hash
 	}
 
-	internalTxs, err := s.provider.GetInternalTransactionsByTx(r.Context(), hash)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := TxScopedPageParams(r)
+	internalTxs, next, err := s.provider.GetInternalTransactionsByTxPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		http.Error(w, err.Error(), TxScopedPageStatus(err))
 		return
 	}
 
@@ -1267,7 +1318,9 @@ func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.
 		internalTxs = []types.InternalTransaction{}
 	}
 
-	writeJSON(w, internalTxs)
+	page := cursorPage(internalTxs, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 func (s *Server) handleGetAddressInternalTxs(w http.ResponseWriter, r *http.Request) {
@@ -1354,7 +1407,11 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 
 	logs, err := s.provider.GetLogs(r.Context(), address, topic0, fromBlock, toBlock, limit)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		if ReadErrorStatus(err) == http.StatusBadRequest {
+			http.Error(w, "invalid logs query: set an address, a topic0 or a block range", http.StatusBadRequest)
+			return
+		}
+		writeReadError(w, err, "logs")
 		return
 	}
 

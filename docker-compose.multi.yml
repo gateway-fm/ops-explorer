@@ -128,6 +128,8 @@ services:
       PUBLIC_API_PORT: "8082"
       RATE_LIMIT: ${RATE_LIMIT:-100}
       RATE_LIMIT_WINDOW: ${RATE_LIMIT_WINDOW:-1m}
+      # Agent endpoints (/llm.md pages, /llms.txt, /mcp): on for local dev.
+      AGENT_ENDPOINTS: ${AGENT_ENDPOINTS:-true}
     depends_on:
       postgres-a:
         condition: service_healthy
@@ -275,6 +277,8 @@ services:
       PUBLIC_API_PORT: "8082"
       RATE_LIMIT: ${RATE_LIMIT:-100}
       RATE_LIMIT_WINDOW: ${RATE_LIMIT_WINDOW:-1m}
+      # Agent endpoints (/llm.md pages, /llms.txt, /mcp): on for local dev.
+      AGENT_ENDPOINTS: ${AGENT_ENDPOINTS:-true}
     depends_on:
       postgres-b:
         condition: service_healthy

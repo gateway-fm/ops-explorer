@@ -95,6 +95,7 @@ func main() {
 
 	serverCfg := &api.ServerConfig{
 		SolcPath:              cfg.SolcPath,
+		NetworkCurrency:       cfg.NetworkCurrency,
 		UseSourcifyFallback:   cfg.UseSourcifyFallback,
 		MetricsEnabled:        cfg.MetricsEnabled,
 		PostLoginRedirectURL:  cfg.PostLoginRedirectURL,
@@ -106,7 +107,22 @@ func main() {
 		SSOJWKSURL:            cfg.SSOJWKSURL,
 		SSOIssuer:             cfg.SSOIssuer,
 		SSOAudience:           cfg.SSOAudience,
+		FlowRateLimit:         cfg.FlowRateLimit,
+		FlowRateLimitWindow:   cfg.FlowRateLimitWindow,
+		RateLimitKey:          cfg.RateLimitKey,
 	}
+	// Which rule keys anonymous callers (default one-hop vs configured).
+	cfg.RateLimitKey.LogStartup("api")
+	// Signed-in viewers are keyed on their account in privacy mode (sign-in),
+	// anonymous callers on their address (key).
+	perAccount := "off (no sign-in)"
+	if cfg.PrivacyProxyURL != "" {
+		perAccount = "signed-in viewers, after the Open Privacy Suite accepts the session"
+		if cfg.SSOJWKSURL != "" {
+			perAccount += " (JWKS-verified)"
+		}
+	}
+	log.Info("transaction flow rate limit", "limit", cfg.FlowRateLimit, "window", cfg.FlowRateLimitWindow.String(), "key", cfg.RateLimitKey.String(), "perAccount", perAccount)
 
 	// chooseProvider decides which chain-data source the api will serve
 	// out of. It has two build-tagged implementations:

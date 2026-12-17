@@ -19,6 +19,7 @@ With `PRIVACY_PROXY_URL` set, the API enforces stricter defaults and requirement
 | `ENABLE_PRICE` | Defaults to `false` | No CoinGecko egress from a confidential deployment. |
 | Provider cache | Must stay off | A per-caller redacted view must never be cached or shared; startup panics if it is. |
 | Contract verification | Disabled at runtime (default build) | Avoids write surfaces in a locked-down deployment. |
+| Public API (`cmd/public-api`) | Serves only health, version and chain info when `PRIVACY_MODE` or `PRIVACY_PROXY_URL` is set; never connects to the indexer; port not published by `docker-compose.privacy.yml` | It reads the indexer directly, past the Open Privacy Suite's redaction. See [Public REST API](../../api/public-api/#privacy-mode). |
 
 :::caution[The CORS requirement is a breaking change]
 Existing privacy operators upgrading to a fail-closed build must set `CORS_ALLOWED_ORIGINS`
@@ -51,7 +52,7 @@ export SSO_JWKS_URL="http://privacy-proxy-backend:8080/.well-known/jwks.json"
 # repo was renamed.)
 docker network create privacy-proxy_proxy-network 2>/dev/null || true
 
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.privacy.yml -f docker-compose.prod.yml up -d --build
 ```
 
 :::note
@@ -63,6 +64,9 @@ volume mappings, which legacy `docker-compose` v1 does not support.
 
 - **The Open Privacy Suite is a hard dependency.** If it is unreachable, authenticated endpoints
   return errors. Co-deploy it, or bring it up and confirm it is healthy before the explorer.
+- **Don't cache `/api`.** Every API response in privacy mode is specific to the viewer and is
+  sent with `Cache-Control: private, no-store`. Don't configure a CDN or reverse proxy to cache
+  `/api` paths or to override those headers.
 - **Client id alignment.** `SSO_CLIENT_ID` (default `explorer`) must match the client
   registered in the Open Privacy Suite, or sign-in fails. See [Authentication](../authentication/).
 - **Database role.** The explorer's own Postgres is used for contract-verification metadata

@@ -162,6 +162,8 @@ export interface PaginatedResponse<T> {
   data: T[];
   nextCursor?: string;
   hasMore: boolean;
+  // Set on a transaction's lists when the rest was pruned from the index.
+  historyPruned?: boolean;
   addressInfo?: Record<string, RowAddressInfo>;
 }
 
@@ -230,6 +232,60 @@ export interface InternalTransaction {
   error?: string;
   timestamp?: number;
   addressMetadata?: Record<string, VisibilityReason>;
+}
+
+// Transaction flow (GET /transactions/{hash}/flow): the transaction as ordered
+// plain-language steps, built by the backend from the indexer's stored data (notes
+// say when steps may be missing).
+export type FlowStepKind = 'call' | 'create' | 'value_transfer' | 'token_transfer' | 'event';
+
+export interface FlowParticipant {
+  address: string;
+  label: string;
+  kind: 'account' | 'contract' | 'token' | 'private';
+  verified?: boolean;
+}
+
+export interface FlowArg {
+  name: string;
+  type: string;
+  value: string;
+}
+
+export interface FlowStep {
+  index: number;
+  kind: FlowStepKind;
+  depth: number;
+  from: string;
+  to: string;
+  callType?: string;
+  readOnly?: boolean;
+  traceAddress?: string;
+  method?: string;
+  signature?: string;
+  decoded?: 'verified' | 'common';
+  args?: FlowArg[];
+  value?: string;
+  amount?: string;
+  token?: { address: string; symbol?: string; standard?: string; raw: string; amount?: string; tokenId?: string };
+  logIndex?: number;
+  error?: string;
+  rolledBack?: boolean;
+  repeat?: number;
+  text: string;
+}
+
+export interface TransactionFlow {
+  txHash: string;
+  status: 'success' | 'failed';
+  currency: string;
+  hasCallData: boolean;
+  participants: FlowParticipant[];
+  steps: FlowStep[];
+  totalSteps: number;
+  truncated: boolean;
+  summary: string;
+  notes?: string[];
 }
 
 export interface TxHistoryPoint {
@@ -488,18 +544,41 @@ async function fetchAPI<T>(endpoint: string, options?: RequestInit, impersonatio
   return res.json();
 }
 
+// One page of a transaction's list. The endpoint answers in the shared
+// PaginatedResponse envelope (RD-1149); nextCursor is absent on the last page.
+export interface ListPage<T> {
+  items: T[];
+  nextCursor: string | null;
+  // The list ends because the indexer pruned the rest of its history.
+  historyPruned?: boolean;
+}
+
+async function fetchListPage<T>(endpoint: string, cursor?: string | null): Promise<ListPage<T>> {
+  const qs = cursor ? `?${new URLSearchParams({ cursor })}` : '';
+  const res = await fetch(`${API_BASE}${endpoint}${qs}`, {
+    credentials: 'include',
+    headers: defaultHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(`API error: ${res.status}`);
+  }
+  const page: PaginatedResponse<T> = await res.json();
+  return { items: page.data ?? [], nextCursor: page.nextCursor || null, historyPruned: page.historyPruned === true };
+}
+
 export const api = {
   getStats: (impersonationToken?: string | null, signal?: AbortSignal) =>
     fetchAPI<ChainStats>('/stats', { signal }, impersonationToken),
   // The backend builds SSO login and privacy mode from the same
   // PRIVACY_PROXY_URL, so the anonymous /auth/status `enabled` flag is the
   // privacy flag without the cost of a /stats computation. Older backends
-  // omit `enabled`; only then fall back to /stats.
+  // omit `enabled`; only then fall back to /stats. A missing flag on both
+  // endpoints leaves the mode unknown.
   getPrivacyEnabled: async () => {
     const status = await fetchAPI<{ enabled?: boolean }>('/auth/status', { credentials: 'omit' }, null);
     if (typeof status.enabled === 'boolean') return status.enabled;
     const stats = await fetchAPI<ChainStats>('/stats', { credentials: 'omit' }, null);
-    return stats.privacyEnabled ?? false;
+    return typeof stats.privacyEnabled === 'boolean' ? stats.privacyEnabled : null;
   },
 
   // Build identity of the running backend, stamped via -ldflags. Surfaced in
@@ -545,11 +624,17 @@ export const api = {
 
   getTransaction: (hash: string) => fetchAPI<Transaction>(`/transactions/${hash}`),
 
-  getTransactionTransfers: (hash: string) => fetchAPI<TokenTransfer[]>(`/transactions/${hash}/transfers`),
+  // One page of a transaction's token transfers, logs or internal calls.
+  getTransactionTransfers: (hash: string, cursor?: string | null) =>
+    fetchListPage<TokenTransfer>(`/transactions/${hash}/transfers`, cursor),
 
-  getTransactionLogs: (hash: string) => fetchAPI<Log[]>(`/transactions/${hash}/logs`),
+  getTransactionLogs: (hash: string, cursor?: string | null) =>
+    fetchListPage<Log>(`/transactions/${hash}/logs`, cursor),
 
-  getTransactionInternalTxs: (hash: string) => fetchAPI<InternalTransaction[]>(`/transactions/${hash}/internal`),
+  getTransactionInternalTxs: (hash: string, cursor?: string | null) =>
+    fetchListPage<InternalTransaction>(`/transactions/${hash}/internal`, cursor),
+
+  getTransactionFlow: (hash: string) => fetchAPI<TransactionFlow>(`/transactions/${hash}/flow`),
 
   getAddress: (address: string) => fetchAPI<AddressInfo>(`/addresses/${address}`),
 
@@ -566,8 +651,8 @@ export const api = {
   // predeploy the indexer never saw created. Any other failure (such as an
   // unreadable verification status) rejects, so callers can show "unknown"
   // instead of "no record".
-  getContract: (address: string): Promise<Contract | null> =>
-    fetchAPI<Contract>(`/addresses/${address}/contract`).catch((e: unknown) => {
+  getContract: (address: string, signal?: AbortSignal): Promise<Contract | null> =>
+    fetchAPI<Contract>(`/addresses/${address}/contract`, { signal }).catch((e: unknown) => {
       if (e instanceof Error && e.message === 'API error: 404') return null;
       throw e;
     }),
@@ -608,8 +693,8 @@ export const api = {
   search: (query: string) =>
     fetchAPI<{ type: string; data: unknown }>(`/search?q=${encodeURIComponent(query)}`),
 
-  searchSuggestions: (query: string) =>
-    fetchAPI<SearchSuggestionsResponse>(`/search/suggestions?q=${encodeURIComponent(query)}`),
+  searchSuggestions: (query: string, signal?: AbortSignal) =>
+    fetchAPI<SearchSuggestionsResponse>(`/search/suggestions?q=${encodeURIComponent(query)}`, { signal }),
 
   getTransactionHistory: (interval = 60, limit = 30) => {
     const params = new URLSearchParams({ interval: String(interval), limit: String(limit) });

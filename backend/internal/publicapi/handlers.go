@@ -2,6 +2,7 @@ package publicapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"explorer/internal/version"
 
 	"explorer/pkg/eth/common"
+	"explorer/pkg/log"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -29,6 +31,24 @@ func writeError(w http.ResponseWriter, msg string, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+// writeReadError answers a failed provider read with api.ReadErrorAnswer: a
+// fixed message, never the source's error text. A 500's cause is logged.
+func writeReadError(w http.ResponseWriter, err error, what string) {
+	code, msg := api.ReadErrorAnswer(err, what)
+	if code == http.StatusInternalServerError {
+		log.Warn("public api read failed", "what", what, "error", api.LogSafeError(err))
+	}
+	writeError(w, msg, code)
+}
+
+// prunedPage is a list that ended at history the indexer has pruned: no rows,
+// no next page, and historyPruned set, as a transaction's lists answer.
+func prunedPage[T any]() types.PaginatedResponse[T] {
+	page := cursorPage[T](nil, "")
+	page.HistoryPruned = true
+	return page
 }
 
 func parseLimit(r *http.Request) int {
@@ -144,6 +164,12 @@ func offsetPaginated[T any](data []T, total int64, page, pageSize int) types.Off
 // --- Health ---
 
 func (s *Server) handleHealthCheck(w http.ResponseWriter, r *http.Request) {
+	// In privacy mode nothing here reads the indexer, so it is not a
+	// dependency of this service's health.
+	if s.privacyMode {
+		writeJSON(w, map[string]any{"status": "healthy"})
+		return
+	}
 	_, err := s.provider.GetLatestBlockNumber(r.Context())
 	if err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -208,7 +234,7 @@ func (s *Server) handleGetBlock(w http.ResponseWriter, r *http.Request) {
 
 	block, err := s.provider.GetBlock(ctx, number)
 	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "block")
 		return
 	}
 	if block == nil {
@@ -218,7 +244,7 @@ func (s *Server) handleGetBlock(w http.ResponseWriter, r *http.Request) {
 
 	txs, err := s.provider.GetTransactionsByBlock(ctx, number)
 	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "block")
 		return
 	}
 
@@ -276,7 +302,7 @@ func (s *Server) handleGetTransaction(w http.ResponseWriter, r *http.Request) {
 
 	tx, err := s.provider.GetTransactionWithCategories(r.Context(), hash)
 	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "transaction")
 		return
 	}
 	if tx == nil {
@@ -304,9 +330,12 @@ func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request
 		hash = "0x" + hash
 	}
 
-	logs, err := s.provider.GetLogsByTransaction(r.Context(), hash)
-	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := api.TxScopedPageParams(r)
+	logs, next, err := s.provider.GetLogsByTransactionPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		writeError(w, err.Error(), api.TxScopedPageStatus(err))
 		return
 	}
 
@@ -314,7 +343,9 @@ func (s *Server) handleGetTransactionLogs(w http.ResponseWriter, r *http.Request
 		logs = []types.Log{}
 	}
 
-	writeJSON(w, logs)
+	page := cursorPage(logs, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 func (s *Server) handleGetTransactionTransfers(w http.ResponseWriter, r *http.Request) {
@@ -323,13 +354,22 @@ func (s *Server) handleGetTransactionTransfers(w http.ResponseWriter, r *http.Re
 		hash = "0x" + hash
 	}
 
-	transfers, err := s.provider.GetTransfersByTransaction(r.Context(), hash)
-	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := api.TxScopedPageParams(r)
+	transfers, next, err := s.provider.GetTransfersByTransactionPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		writeError(w, err.Error(), api.TxScopedPageStatus(err))
 		return
 	}
 
-	writeJSON(w, transfers)
+	if transfers == nil {
+		transfers = []types.TokenTransfer{}
+	}
+
+	page := cursorPage(transfers, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.Request) {
@@ -338,9 +378,12 @@ func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.
 		hash = "0x" + hash
 	}
 
-	internalTxs, err := s.provider.GetInternalTransactionsByTx(r.Context(), hash)
-	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+	cursor, limit := api.TxScopedPageParams(r)
+	internalTxs, next, err := s.provider.GetInternalTransactionsByTxPage(r.Context(), hash, cursor, limit)
+	// Pruned history ends the list: what was read, no next page.
+	pruned := errors.Is(err, types.ErrHistoryPruned)
+	if err != nil && !pruned {
+		writeError(w, err.Error(), api.TxScopedPageStatus(err))
 		return
 	}
 
@@ -348,7 +391,9 @@ func (s *Server) handleGetTransactionInternalTxs(w http.ResponseWriter, r *http.
 		internalTxs = []types.InternalTransaction{}
 	}
 
-	writeJSON(w, internalTxs)
+	page := cursorPage(internalTxs, next)
+	page.HistoryPruned = pruned
+	writeJSON(w, page)
 }
 
 // --- Addresses ---
@@ -406,8 +451,12 @@ func (s *Server) handleGetAddressTransactions(w http.ResponseWriter, r *http.Req
 	// Opaque cursor (RD-1149) is keyset-exact and takes precedence over the
 	// legacy ?before= block bound; the provider returns the next-page cursor.
 	txs, nextCursor, err := s.provider.GetTransactionsByAddress(r.Context(), address, limit, cursor, beforeBlock)
+	if errors.Is(err, types.ErrHistoryPruned) {
+		writeJSON(w, prunedPage[types.Transaction]())
+		return
+	}
 	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "address transactions")
 		return
 	}
 
@@ -436,8 +485,12 @@ func (s *Server) handleGetAddressTransfers(w http.ResponseWriter, r *http.Reques
 	// here because this endpoint pages by ?page=, not by opaque cursor.
 	fetch := offset + pageSize + 1
 	transfers, _, err := s.provider.GetTransfersByAddress(r.Context(), address, fetch, "", nil)
+	if errors.Is(err, types.ErrHistoryPruned) {
+		writeJSON(w, prunedPage[types.TokenTransfer]())
+		return
+	}
 	if err != nil {
-		writeError(w, err.Error(), http.StatusInternalServerError)
+		writeReadError(w, err, "address transfers")
 		return
 	}
 
