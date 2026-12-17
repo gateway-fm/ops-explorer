@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"explorer/internal/api"
+	"explorer/internal/api/cache"
 	"explorer/internal/txflow"
 	"explorer/internal/types"
 
@@ -745,6 +746,82 @@ func TestLLMMD_StatsBoundHoldsWhenTheProviderIgnoresTheContext(t *testing.T) {
 	})
 	if err != nil {
 		t.Error(err)
+	}
+}
+
+// coldStatsProvider answers GetChainStats once release is closed, or fails
+// with its context's error if that context ends first.
+type coldStatsProvider struct {
+	*mdProvider
+	calls   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p *coldStatsProvider) GetChainStats(ctx context.Context) (*types.ChainStats, error) {
+	if p.calls.Add(1) == 1 {
+		close(p.started)
+	}
+	select {
+	case <-p.release:
+		return p.mdProvider.GetChainStats(ctx)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// With the provider cache on, a Markdown stats read that starts the fetch on a
+// cold cache gives up at its 6 s bound without cancelling the fetch: a
+// /api/v1/stats request that joined gets the totals, the upstream is read
+// once, and the next Markdown read is served from the cache.
+func TestLLMMD_ColdCacheStatsReadDoesNotFailJoinedAPICallers(t *testing.T) {
+	p := &coldStatsProvider{mdProvider: &mdProvider{}, started: make(chan struct{}), release: make(chan struct{})}
+	s := mdServer(cache.NewProvider(p), 100000)
+	s.mdStatsTimeout = 50 * time.Millisecond
+
+	mdErr := make(chan error, 1)
+	go func() {
+		_, err := s.optionalChainStats(context.Background())
+		mdErr <- err
+	}()
+	<-p.started
+
+	apiResp := make(chan *httptest.ResponseRecorder, 1)
+	go func() { apiResp <- mdGet(s, "/api/v1/stats") }()
+
+	select {
+	case err := <-mdErr:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Markdown stats read: err %v, want DeadlineExceeded", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Markdown stats read waited past its bound")
+	}
+	time.Sleep(20 * time.Millisecond) // past the Markdown bound, the fetch is still running
+	close(p.release)
+
+	select {
+	case w := <-apiResp:
+		var st types.ChainStats
+		if w.Code != http.StatusOK {
+			t.Fatalf("/api/v1/stats: status %d: %s", w.Code, w.Body)
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(st.Unavailable) != 0 || st.TotalTransactions != 3000 {
+			t.Fatalf("/api/v1/stats: %+v, want the fetched totals", st)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("/api/v1/stats did not answer")
+	}
+
+	st, err := s.optionalChainStats(context.Background())
+	if err != nil || st == nil || st.TotalTransactions != 3000 {
+		t.Fatalf("next Markdown read: %+v, %v; want the cached totals", st, err)
+	}
+	if n := p.calls.Load(); n != 1 {
+		t.Errorf("upstream read %d times, want 1 (shared, then cached)", n)
 	}
 }
 

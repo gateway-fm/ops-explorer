@@ -82,9 +82,25 @@ func NewProvider(inner api.DataProvider, opts ...Option) *CachingProvider {
 	return p
 }
 
+// chainStatsFetchTimeout bounds the shared upstream chain-stats fetch. It is
+// the explorer API router's 30 s request timeout, the longest any caller of
+// GetChainStats waits.
+const chainStatsFetchTimeout = 30 * time.Second
+
+// GetChainStats serves the chain stats from the cache. Callers wait with
+// different deadlines (the public API's /api/v1/stats has the router's 30 s,
+// its Markdown pages and MCP tool 6 s), so the upstream fetch does not run on
+// the context of whichever caller happens to start it: it runs on a detached
+// context bounded by chainStatsFetchTimeout. A short-deadline caller that
+// starts the fetch on a cold cache gives up at its own deadline without
+// cancelling the fetch, and the callers that joined it still get the value,
+// which is cached as usual.
 func (p *CachingProvider) GetChainStats(ctx context.Context) (*types.ChainStats, error) {
-	return p.chainStats.Get("stats", func() (*types.ChainStats, error) {
-		return p.DataProvider.GetChainStats(ctx)
+	detached := context.WithoutCancel(ctx)
+	return p.chainStats.GetCtx(ctx, "stats", func() (*types.ChainStats, error) {
+		fetchCtx, cancel := context.WithTimeout(detached, chainStatsFetchTimeout)
+		defer cancel()
+		return p.DataProvider.GetChainStats(fetchCtx)
 	})
 }
 

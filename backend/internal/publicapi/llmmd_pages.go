@@ -147,10 +147,12 @@ func tokenAmount(raw string, t *types.Token) string {
 const mdStatsTimeout = 6 * time.Second
 
 // optionalChainStats waits at most statsTimeout for the stats, whatever the
-// provider does with the context: with the provider cache on, a read that
-// joins another caller's in-flight fetch waits for that fetch (and its
-// context, up to the router's 30 s), not for this one. The read goes on in
-// the background and fills the cache for the next caller.
+// provider does with the context. With the provider cache on, the upstream
+// fetch runs on a detached context bounded at 30 s (see
+// cache.CachingProvider.GetChainStats), whoever starts it: when this read
+// gives up at statsTimeout, a fetch it started on a cold cache goes on,
+// answers the /api/v1/stats callers that joined it, and fills the cache.
+// Without the cache the provider read gets this context and ends with it.
 func (s *Server) optionalChainStats(ctx context.Context) (*types.ChainStats, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.statsTimeout())
 	defer cancel()

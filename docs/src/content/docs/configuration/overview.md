@@ -183,7 +183,17 @@ RATE_LIMIT_TRUSTED_PROXIES list in effect ... trustedProxies=...`, followed by
 `transaction flow rate limit ... key=... perAccount=...`. The public API logs
 the same `rate-limit key:` line.
 
-**Action required on upgrade.** For deployments with more than one proxy
-appending to `X-Forwarded-For`, review the proxy list on both APIs before
-enabling Flow. Verify that the proxies preserve the original client address
-and check the startup log for the configured list.
+**Action required on upgrade.**
+
+- **Proxy list.** For deployments with more than one proxy appending to
+  `X-Forwarded-For`, review the proxy list on both APIs before upgrading.
+  Flow needs no switch: the `/flow` route is always mounted and
+  `FLOW_RATE_LIMIT` defaults to 60 per `1m`, so with a wrong list every
+  anonymous caller behind the same proxy shares one bucket from the first
+  request. Verify that the proxies preserve the original client address and
+  check the startup log for the configured list.
+- **Agent endpoints.** `/llm.md`, `/llms.txt` and `/mcp` on the public API
+  now return `404` unless `AGENT_ENDPOINTS=true` is set there. Before, the
+  public API served them without a switch. A deployment that uses them must
+  set `AGENT_ENDPOINTS=true` on the public API, and on the frontend if it
+  proxies them (see `AGENT_ENDPOINTS` above).
