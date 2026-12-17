@@ -155,7 +155,7 @@ export function LinkedAddresses() {
           <Wallet className="w-12 h-12 mx-auto mb-4 text-neutral-300" />
           <p className="text-neutral-500 text-sm">No linked addresses.</p>
           <p className="text-neutral-400 text-xs mt-1">
-            Manage wallets from the OPS account menu.
+            Wallets are managed in OPS.
           </p>
         </div>
       ) : (

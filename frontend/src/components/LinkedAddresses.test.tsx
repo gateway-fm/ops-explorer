@@ -98,7 +98,7 @@ describe('LinkedAddresses', () => {
     expect(screen.getByText('No linked addresses.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Link wallet' })).not.toBeInTheDocument();
     expect(
-      screen.getByText('Manage wallets from the OPS account menu.')
+      screen.getByText('Wallets are managed in OPS.')
     ).toBeInTheDocument();
   });
 
