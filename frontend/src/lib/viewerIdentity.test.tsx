@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
+import type { ReactNode } from 'react';
 import { deferred } from '../test/deferred';
+import { Transactions } from '../pages/Transactions';
 import { api } from './api';
 import { AuthProvider, useAuth } from './auth';
 import { ImpersonationProvider, getImpersonationTokenHeader, useImpersonation } from '../hooks/useImpersonation';
@@ -180,7 +183,11 @@ function Controls() {
   );
 }
 
-function TestApp({ client, search = '' }: { client: QueryClient; search?: string }) {
+function TestApp({ client, search = '', children = <ViewerKeyedTxsProbe /> }: {
+  client: QueryClient;
+  search?: string;
+  children?: ReactNode;
+}) {
   return (
     <QueryClientProvider client={client}>
       <AuthProvider>
@@ -189,7 +196,7 @@ function TestApp({ client, search = '' }: { client: QueryClient; search?: string
             <Controls />
             <AddressTxsProbe />
             <ViewerKeyedStatsProbe />
-            <ViewerKeyedTxsProbe />
+            {children}
             <ContractNameProbe />
             <SearchProbe search={search} />
           </ViewerIdentitySync>
@@ -391,6 +398,48 @@ describe('ViewerIdentitySync', () => {
     expect(await step('stop', '7', '70')).toEqual({ stats: [null], txList: [null], address: [null] });
     expect(await step('logout', '1', '10')).toEqual({ stats: [null], txList: [null], address: [null] });
     expect(screen.getByTestId('viewer')).toHaveTextContent('anonymous');
+  });
+
+  it('fetches page one only once after each Transactions viewer change', async () => {
+    const client = newClient();
+    render(
+      <TestApp client={client}>
+        <MemoryRouter><Transactions /></MemoryRouter>
+      </TestApp>,
+    );
+    await waitFor(() => expect(screen.getByTestId('tx-total-count')).toHaveTextContent('70'));
+    expect(backend.txListTokens).toEqual([null]);
+
+    await act(async () => screen.getByText('start').click());
+    await waitFor(() => expect(screen.getByTestId('tx-total-count')).toHaveTextContent('30'));
+    expect(backend.txListTokens).toEqual([null, VIEW_AS_TOKEN]);
+
+    await act(async () => screen.getByText('stop').click());
+    await waitFor(() => expect(screen.getByTestId('tx-total-count')).toHaveTextContent('70'));
+    expect(backend.txListTokens).toEqual([null, VIEW_AS_TOKEN, null]);
+
+    await act(async () => screen.getByText('logout').click());
+    await waitFor(() => expect(screen.getByTestId('tx-total-count')).toHaveTextContent('10'));
+    expect(backend.txListTokens).toEqual([null, VIEW_AS_TOKEN, null, null]);
+    expect(cachedData(client)).not.toContain('"total":70');
+    expect(cachedData(client)).not.toContain('"total":30');
+  });
+
+  it('waits for auth status before loading signed-out Transactions', async () => {
+    const status = deferred<void>();
+    backend.statusGate = status.promise;
+    backend.sessionDID = null;
+    render(
+      <TestApp client={newClient()}>
+        <MemoryRouter><Transactions /></MemoryRouter>
+      </TestApp>,
+    );
+    expect(screen.getByTestId('viewer')).toHaveTextContent('loading');
+    expect(backend.txListTokens).toEqual([]);
+
+    await act(async () => status.resolve());
+    await waitFor(() => expect(screen.getByTestId('tx-total-count')).toHaveTextContent('10'));
+    expect(backend.txListTokens).toEqual([null]);
   });
 
   it('never shows the next viewer data fetched before the first auth status', async () => {
