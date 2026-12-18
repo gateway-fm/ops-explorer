@@ -1,18 +1,22 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
+import type { ReactNode } from 'react';
 import { deferred } from '../test/deferred';
+import { Transactions } from '../pages/Transactions';
 import { api } from './api';
 import { AuthProvider, useAuth } from './auth';
 import { ImpersonationProvider, getImpersonationTokenHeader, useImpersonation } from '../hooks/useImpersonation';
 import { useContractName } from '../hooks/useContractName';
 import { useSearchSuggestions } from '../hooks/useSearchSuggestions';
-import { ViewerIdentitySync } from './viewerIdentity';
+import { ViewerIdentitySync, useViewerScope } from './viewerIdentity';
+import { useChainStats } from '../hooks/useChainStats';
 
 // Contract: page data cached for one viewer is never shown to, or kept for,
 // another. The effective viewer is the signed-in DID plus the View-as token;
-// when either changes, every cached query is dropped and the mounted ones
-// refetch under the new identity.
+// when either changes, cached queries are reset and the mounted ones refetch
+// under the new identity, each once.
 
 const ADDR = '0x' + '1'.repeat(40);
 const CONTRACT = '0x' + 'c'.repeat(40);
@@ -24,6 +28,8 @@ type Reply = Response | Promise<Response>;
 interface FakeBackend {
   /** DID the session cookie belongs to; null once logged out. */
   sessionDID: string | null;
+  /** Holds back the auth status answer until it resolves. */
+  statusGate: Promise<void> | null;
   /** Answer for the address-page transactions request, per View-as token. */
   addressTxs: (token: string | null) => Reply;
   /** View-as token header seen on each address-page request. */
@@ -65,6 +71,7 @@ function installFetch() {
     const url = new URL(String(input), window.location.href);
     const method = init?.method ?? 'GET';
     if (url.pathname === '/api/auth/status') {
+      if (backend.statusGate) await backend.statusGate;
       return Response.json(backend.sessionDID
         ? { enabled: true, authenticated: true, did: backend.sessionDID }
         : { enabled: true, authenticated: false });
@@ -96,11 +103,11 @@ function installFetch() {
     }
     if (url.pathname === '/api/stats') {
       backend.statsTokens.push(token);
-      return Response.json({ totalTransactions: token ? 3 : 7 });
+      return Response.json({ totalTransactions: token ? 3 : backend.sessionDID ? 7 : 1 });
     }
     if (url.pathname === '/api/transactions') {
       backend.txListTokens.push(token);
-      return Response.json({ data: [], total: token ? 30 : 70, page: 1, pageSize: 25, totalPages: 1 });
+      return Response.json({ data: [], total: token ? 30 : backend.sessionDID ? 70 : 10, page: 1, pageSize: 25, totalPages: 1 });
     }
     if (url.pathname === `/api/addresses/${CONTRACT}/contract`) {
       return backend.contractReply(token);
@@ -132,24 +139,19 @@ function AddressTxsProbe() {
   return <div data-testid="address-txs" data-status={status}>{shown}</div>;
 }
 
-// Like useChainStats: the key includes the View-as token and the query
-// function passes it explicitly instead of reading the module-level header.
+// The real chain-stats hook: its key names the viewer, and its query function
+// passes the View-as token explicitly instead of reading the module-level header.
 function ViewerKeyedStatsProbe() {
-  const { token } = useImpersonation();
-  const { data } = useQuery({
-    queryKey: ['stats', token],
-    queryFn: () => api.getStats(token),
-    retry: false,
-  });
+  const { data } = useChainStats();
   return <div data-testid="stats">{data?.totalTransactions ?? ''}</div>;
 }
 
-// Like the Transactions page: the key includes the View-as token and the
-// request takes the header from the module-level mirror.
+// Like the Transactions page: the key names the viewer and the request takes
+// the header from the module-level mirror.
 function ViewerKeyedTxsProbe() {
-  const { token } = useImpersonation();
+  const scope = useViewerScope();
   const { data } = useQuery({
-    queryKey: ['transactions', 1, 25, token],
+    queryKey: ['transactions', 1, 25, scope],
     queryFn: ({ signal }) => api.getTransactionsPaginated(1, 25, signal),
     retry: false,
   });
@@ -181,7 +183,11 @@ function Controls() {
   );
 }
 
-function TestApp({ client, search = '' }: { client: QueryClient; search?: string }) {
+function TestApp({ client, search = '', children = <ViewerKeyedTxsProbe /> }: {
+  client: QueryClient;
+  search?: string;
+  children?: ReactNode;
+}) {
   return (
     <QueryClientProvider client={client}>
       <AuthProvider>
@@ -190,7 +196,7 @@ function TestApp({ client, search = '' }: { client: QueryClient; search?: string
             <Controls />
             <AddressTxsProbe />
             <ViewerKeyedStatsProbe />
-            <ViewerKeyedTxsProbe />
+            {children}
             <ContractNameProbe />
             <SearchProbe search={search} />
           </ViewerIdentitySync>
@@ -219,6 +225,7 @@ beforeEach(() => {
   requestIdentity.length = 0;
   backend = {
     sessionDID: ALICE,
+    statusGate: null,
     addressTxs: (token) => (token ? txs('bob-tx') : txs('alice-tx')),
     addressTokens: [],
     statsTokens: [],
@@ -350,6 +357,126 @@ describe('ViewerIdentitySync', () => {
     expect(cachedData(client)).not.toContain('"total":30');
   });
 
+  it('sends each viewer-keyed request once per viewer change', async () => {
+    const client = newClient();
+    renderApp(client);
+    await waitFor(() => expect(screen.getByTestId('stats')).toHaveTextContent('7'));
+    await waitFor(() => expect(screen.getByTestId('tx-list')).toHaveTextContent('70'));
+    await waitFor(() => expect(screen.getByTestId('viewer')).toHaveTextContent(ALICE));
+    const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+
+    // Counts the requests that reached fetch, aborted ones included: the server
+    // may already have done the work for a request the client then dropped.
+    const step = async (click: string, stats: string, txList: string) => {
+      const before = {
+        stats: backend.statsTokens.length,
+        txList: backend.txListTokens.length,
+        address: backend.addressTokens.length,
+      };
+      await act(async () => {
+        screen.getByText(click).click();
+      });
+      await waitFor(() => {
+        expect(backend.statsTokens.length).toBeGreaterThan(before.stats);
+        expect(backend.txListTokens.length).toBeGreaterThan(before.txList);
+      });
+      await waitFor(() => expect(screen.getByTestId('stats')).toHaveTextContent(stats));
+      await waitFor(() => expect(screen.getByTestId('tx-list')).toHaveTextContent(txList));
+      await settle();
+      await settle();
+      return {
+        stats: backend.statsTokens.slice(before.stats),
+        txList: backend.txListTokens.slice(before.txList),
+        address: backend.addressTokens.slice(before.address),
+      };
+    };
+
+    // The address-page query has no viewer in its key, so the reset refetches it: also once.
+    expect(await step('start', '3', '30')).toEqual({
+      stats: [VIEW_AS_TOKEN], txList: [VIEW_AS_TOKEN], address: [VIEW_AS_TOKEN],
+    });
+    expect(await step('stop', '7', '70')).toEqual({ stats: [null], txList: [null], address: [null] });
+    expect(await step('logout', '1', '10')).toEqual({ stats: [null], txList: [null], address: [null] });
+    expect(screen.getByTestId('viewer')).toHaveTextContent('anonymous');
+  });
+
+  it('fetches page one only once after each Transactions viewer change', async () => {
+    const client = newClient();
+    render(
+      <TestApp client={client}>
+        <MemoryRouter><Transactions /></MemoryRouter>
+      </TestApp>,
+    );
+    await waitFor(() => expect(screen.getByTestId('tx-total-count')).toHaveTextContent('70'));
+    expect(backend.txListTokens).toEqual([null]);
+
+    await act(async () => screen.getByText('start').click());
+    await waitFor(() => expect(screen.getByTestId('tx-total-count')).toHaveTextContent('30'));
+    expect(backend.txListTokens).toEqual([null, VIEW_AS_TOKEN]);
+
+    await act(async () => screen.getByText('stop').click());
+    await waitFor(() => expect(screen.getByTestId('tx-total-count')).toHaveTextContent('70'));
+    expect(backend.txListTokens).toEqual([null, VIEW_AS_TOKEN, null]);
+
+    await act(async () => screen.getByText('logout').click());
+    await waitFor(() => expect(screen.getByTestId('tx-total-count')).toHaveTextContent('10'));
+    expect(backend.txListTokens).toEqual([null, VIEW_AS_TOKEN, null, null]);
+    expect(cachedData(client)).not.toContain('"total":70');
+    expect(cachedData(client)).not.toContain('"total":30');
+  });
+
+  it('waits for auth status before loading signed-out Transactions', async () => {
+    const status = deferred<void>();
+    backend.statusGate = status.promise;
+    backend.sessionDID = null;
+    render(
+      <TestApp client={newClient()}>
+        <MemoryRouter><Transactions /></MemoryRouter>
+      </TestApp>,
+    );
+    expect(screen.getByTestId('viewer')).toHaveTextContent('loading');
+    expect(backend.txListTokens).toEqual([]);
+
+    await act(async () => status.resolve());
+    await waitFor(() => expect(screen.getByTestId('tx-total-count')).toHaveTextContent('10'));
+    expect(backend.txListTokens).toEqual([null]);
+  });
+
+  it('never shows the next viewer data fetched before the first auth status', async () => {
+    // A page can fetch before the auth status arrives. Its request carries
+    // the session cookie, so the answer is Alice's although the viewer is not
+    // known yet. It must not count as the signed-out viewer's data later.
+    const status = deferred<void>();
+    backend.statusGate = status.promise;
+    const client = newClient();
+    renderApp(client);
+    await waitFor(() => expect(screen.getByTestId('tx-list')).toHaveTextContent('70'));
+    expect(screen.getByTestId('viewer')).toHaveTextContent('loading');
+
+    await act(async () => status.resolve());
+    await waitFor(() => expect(screen.getByTestId('viewer')).toHaveTextContent(ALICE));
+    await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+
+    // Refuse the signed-out refetch, so only data already cached could be shown.
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const real = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(String(input), window.location.href);
+      if (url.pathname === '/api/transactions' && backend.sessionDID === null) {
+        return new Response(null, { status: 403 });
+      }
+      return real(input, init);
+    });
+
+    await act(async () => {
+      screen.getByText('logout').click();
+    });
+    await waitFor(() => expect(screen.getByTestId('viewer')).toHaveTextContent('anonymous'));
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+    expect(screen.getByTestId('tx-list')).not.toHaveTextContent('70');
+    expect(cachedData(client)).not.toContain('"total":70');
+  });
+
   it('forgets contract names when the viewer changes', async () => {
     const client = newClient();
     renderApp(client);
@@ -465,7 +592,7 @@ describe('ViewerIdentitySync', () => {
       screen.getByText('logout').click();
     });
     await waitFor(() => expect(screen.getByTestId('viewer')).toHaveTextContent('anonymous'));
-    await waitFor(() => expect(screen.getByTestId('stats')).toHaveTextContent('7'));
+    await waitFor(() => expect(screen.getByTestId('stats')).toHaveTextContent('1'));
     await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
 
     // The session is revoked while the admin is still signed in (the BFF

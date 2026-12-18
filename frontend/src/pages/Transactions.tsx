@@ -12,9 +12,12 @@ import { NewItemsNotice } from '../components/NewItemsNotice';
 import { StateMessage } from '../components/StateMessage';
 import { useAuth } from '../lib/auth';
 import { useImpersonation } from '../hooks/useImpersonation';
+import { useViewerScope, type ViewerScope } from '../lib/viewerIdentity';
 import { useDisclosedTransactions } from '../hooks/useDisclosedTransactions';
 import { grantLink, grantWindow, loadGrantBoundary, mergeTransactions } from './Transactions.disclosure';
 import type { DisclosedRow } from './Transactions.disclosure';
+
+const TRANSACTION_POLL_INTERVAL_MS = 3000;
 
 export function Transactions() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -23,15 +26,19 @@ export function Transactions() {
   const pageSize = 25;
   const queryClient = useQueryClient();
   const { isAuthenticated, isLoading: authLoading, auth } = useAuth();
-  const { isActive: viewingAs, restoring, token } = useImpersonation();
+  const { isActive: viewingAs, restoring } = useImpersonation();
   const viewer = isAuthenticated ? auth.did : null;
-  const compose = !authLoading && isAuthenticated && !viewingAs && !restoring;
+  const viewerScope = useViewerScope();
+  const ready = !authLoading && !restoring;
+  const compose = ready && isAuthenticated && !viewingAs;
 
   // Main transactions query — no auto-refetch
-  const { data, isLoading, error } = useQuery({
-    queryKey: ['transactions', page, pageSize, viewer, token],
+  const { data, dataUpdatedAt, isLoading, error } = useQuery({
+    queryKey: ['transactions', page, pageSize, viewerScope],
     queryFn: ({ signal }) => api.getTransactionsPaginated(page, pageSize, signal),
+    enabled: ready,
   });
+  const loading = !ready || isLoading;
 
   const lastPage = data ? Math.max(1, data.totalPages) : undefined;
   useEffect(() => {
@@ -46,7 +53,7 @@ export function Transactions() {
   const disclosed = useDisclosedTransactions(compose, viewer, page, window, page > 1 ? {
     page: page - 1,
     load: (beforePage, signal) => loadGrantBoundary(beforePage, async (previousPage, signal) => {
-      const key = ['transactions', previousPage, pageSize, viewer, token];
+      const key = ['transactions', previousPage, pageSize, viewerScope];
       // Reuse the ordinary pages already displayed in this viewer's scope.
       // The lookup only runs when grants actually need a page boundary.
       const cached = queryClient.getQueryData<OffsetPaginatedResponse<Transaction>>(key);
@@ -60,54 +67,12 @@ export function Transactions() {
   const rows = mergeTransactions(data?.data ?? [], disclosed.rows);
   const disclosedCount = rows.filter((row) => row.kind === 'disclosed').length;
 
-  // Separate lightweight poll of page 1 to detect new transactions.
-  // We can't share the main query key (we want the table to stay static
-  // until the user clicks "load new"), so we use a distinct key and the
-  // same endpoint. Snapshotting the top hash and counting entries above
-  // it in the live window works under both the privacy proxy (where
-  // /stats.totalTransactions is 0 because it isn't user-scoped) and the
-  // indexer provider (where /transactions.total is page-local), since
-  // it only relies on the ordered list itself.
-  const { data: livePage } = useQuery({
-    queryKey: ['transactions-live', pageSize, viewer, token],
-    queryFn: ({ signal }) => api.getTransactionsPaginated(1, pageSize, signal),
-    refetchInterval: page === 1 ? 3000 : false,
-    enabled: page === 1,
-  });
-
-  // Snapshot the top tx hash at the moment the table first shows results.
-  const scope = JSON.stringify([viewer, token]);
-  const [snapshot, setSnapshot] = useState<{ scope: string; hash: string } | null>(null);
-  // A new account or View-as session needs its own baseline immediately,
-  // before the effect runs, so its existing rows are not counted as new.
-  const snapshotTopHash = snapshot?.scope === scope ? snapshot.hash : null;
-  useEffect(() => {
-    if (page === 1 && data?.data?.length && snapshotTopHash === null) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time snapshot on initial data load
-      setSnapshot({ scope, hash: data.data[0].hash });
-    }
-  }, [page, data, snapshotTopHash, scope]);
-
-  // Count entries in the live window above the snapshot. If the snapshot
-  // has fallen off the visible page, we know there are at least pageSize
-  // new entries — we surface that as "N+" in the banner.
-  const { newTxCount, newTxApproximate } = (() => {
-    if (page !== 1 || !snapshotTopHash || !livePage?.data?.length) {
-      return { newTxCount: 0, newTxApproximate: false };
-    }
-    const idx = livePage.data.findIndex((tx) => tx.hash === snapshotTopHash);
-    if (idx === -1) return { newTxCount: livePage.data.length, newTxApproximate: true };
-    return { newTxCount: idx, newTxApproximate: false };
-  })();
-
   const handleLoadNew = useCallback(() => {
-    setSnapshot(null);
     queryClient.invalidateQueries({ queryKey: ['transactions', page, pageSize] });
     queryClient.invalidateQueries({ queryKey: ['disclosed-transactions', viewer, page] });
   }, [queryClient, page, pageSize, viewer]);
 
   const goToPage = (newPage: number) => {
-    setSnapshot(null);
     setSearchParams((previous) => { const next = new URLSearchParams(previous); next.set('page', String(newPage)); return next; });
   };
 
@@ -125,12 +90,14 @@ export function Transactions() {
       </PageHeader>
 
       <div className="card overflow-hidden">
-        {page === 1 && (
-          <NewItemsNotice
-            count={newTxCount}
-            type="transaction"
-            onClick={handleLoadNew}
-            approximate={newTxApproximate}
+        {ready && page === 1 && data && (
+          <NewTransactionsNotice
+            key={viewerScope.viewerScope}
+            pageSize={pageSize}
+            viewerScope={viewerScope}
+            baseline={data}
+            baselineUpdatedAt={dataUpdatedAt}
+            onLoadNew={handleLoadNew}
           />
         )}
 
@@ -157,7 +124,7 @@ export function Transactions() {
           </table>
         </div>
 
-        {isLoading && <StateMessage variant="loading" />}
+        {loading && <StateMessage variant="loading" />}
         {disclosed.loading && <p className="px-4 py-3 text-sm text-neutral-500">Loading disclosures…</p>}
         {disclosed.error && (
           <div className="px-4 py-3 text-sm text-amber-700" role="alert">
@@ -167,7 +134,7 @@ export function Transactions() {
         )}
         {disclosed.hasMore && <div className="p-4"><button className="btn-primary" disabled={disclosed.loadingMore} onClick={() => void disclosed.loadMore()}>{disclosed.loadingMore ? 'Loading disclosures…' : 'Load more disclosed transactions'}</button></div>}
 
-        {!isLoading && !disclosed.loading && !disclosed.hasMore && !disclosed.error && !rows.length && (
+        {!loading && !disclosed.loading && !disclosed.hasMore && !disclosed.error && !rows.length && (
           <StateMessage variant="empty" title={data?.total ? 'No transactions on this page' : 'No transactions yet'} />
         )}
 
@@ -232,6 +199,44 @@ export function Transactions() {
         )}
       </div>
     </div>
+  );
+}
+
+function NewTransactionsNotice({ pageSize, viewerScope, baseline, baselineUpdatedAt, onLoadNew }: {
+  pageSize: number;
+  viewerScope: ViewerScope;
+  baseline: OffsetPaginatedResponse<Transaction>;
+  baselineUpdatedAt: number;
+  onLoadNew: () => void;
+}) {
+  // Wait one interval after the first page loads. The table is already current,
+  // and a separate query lets polling detect new rows without replacing it.
+  const [polling, setPolling] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setPolling(true), TRANSACTION_POLL_INTERVAL_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const { data: livePage, dataUpdatedAt } = useQuery({
+    queryKey: ['transactions-live', pageSize, viewerScope],
+    queryFn: ({ signal }) => api.getTransactionsPaginated(1, pageSize, signal),
+    enabled: polling,
+    refetchInterval: TRANSACTION_POLL_INTERVAL_MS,
+  });
+
+  const topHash = baseline.data?.[0]?.hash;
+  if (!topHash || !livePage?.data?.length || dataUpdatedAt < baselineUpdatedAt) return null;
+
+  // If the displayed top row has fallen out of the live page, only a lower
+  // bound is known. The notice renders it as "N+".
+  const index = livePage.data.findIndex((tx) => tx.hash === topHash);
+  return (
+    <NewItemsNotice
+      count={index < 0 ? livePage.data.length : index}
+      approximate={index < 0}
+      type="transaction"
+      onClick={onLoadNew}
+    />
   );
 }
 
