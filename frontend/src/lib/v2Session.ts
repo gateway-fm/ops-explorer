@@ -78,16 +78,22 @@ const walletEndpoint = (path: string, method = 'GET') => path === '/eth/addresse
 async function boundedBody(response: Response, max: number, check: () => void): Promise<string> {
   if (!response.body || response.redirected || !/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('Content-Type') ?? '')) throw Error('Invalid private response');
   const reader = response.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true });
-  let raw = '', size = 0;
+  let raw = '', size = 0, ended = false;
   try {
     for (;;) {
-      const next = await reader.read(); check();
+      const next = await reader.read(); ended = next.done; check();
       if (next.done) break;
       size += next.value.byteLength; if (size > max) throw Error('Private response is too large');
       raw += decoder.decode(next.value, { stream: true });
     }
     raw += decoder.decode(); check(); return raw;
-  } finally { void reader.cancel().catch(() => {}); reader.releaseLock(); }
+  } finally {
+    // Cancel only a body left unread. A body read to its end completes on its
+    // own; cancelling it races the browser's completion and the request is
+    // then reported as aborted.
+    if (!ended) void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }
 interface Status { protocol: 'ops-v2'; authenticated: boolean; did?: string; source_profile?: string; session_id?: string; expires_at?: number }
 interface Intent { v: 1; actor: string; profile: string; prior: string; returnPath: string; expiresAt: number }
