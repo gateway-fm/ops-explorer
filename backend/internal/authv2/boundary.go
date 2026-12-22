@@ -2,6 +2,7 @@ package authv2
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -86,10 +87,6 @@ func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string)
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		w := &policyWriter{ResponseWriter: out}
 		cachePolicy(w.Header())
-		if !s.Ready() {
-			fail(w, ErrUnavailable)
-			return
-		}
 		origins := r.Header.Values("Origin")
 		if r.Host != s.source.host || len(origins) > 1 || len(r.URL.RawQuery) > 8192 || len(r.URL.Path) > 2048 || strings.ContainsAny(r.URL.Path, "\\\x00\r\n") || r.URL.RawPath != "" {
 			fail(w, ErrInvalid)
@@ -101,6 +98,17 @@ func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string)
 				return
 			}
 			w.origin = s.source.spec.AppOrigin
+		}
+		probe := r.Method == http.MethodGet && (r.URL.Path == "/health/live" || r.URL.Path == "/health/ready")
+		if (!probe || r.URL.Path == "/health/ready") && !s.Ready() {
+			fail(w, ErrUnavailable)
+			return
+		}
+		if !probe && s.ingress != nil {
+			if decision := s.ingress.TakeRequest(r); !decision.Allowed() {
+				decision.Reject(w)
+				return
+			}
 		}
 		if r.Method == "OPTIONS" {
 			mergeVary(w.Header(), "Access-Control-Request-Method", "Access-Control-Request-Headers")
@@ -149,6 +157,20 @@ func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string)
 			fail(w, ErrInvalid)
 			return
 		}
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			(r.ContentLength != 0 || len(r.TransferEncoding) != 0) {
+			fail(w, ErrInvalid)
+			return
+		}
+		if probe {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.Method == http.MethodPost && methodAllowed != nil && methodAllowed(r.URL.Path, r.Method) && s.bodySlots != nil {
+			if !s.bufferRequest(w, r) {
+				return
+			}
+		}
 		select {
 		case s.slots <- struct{}{}:
 			defer func() { <-s.slots }()
@@ -184,6 +206,43 @@ func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string)
 			w.WriteHeader(200)
 		}
 	})
+}
+
+const maxV2RequestBody = 256 << 10
+
+// Read request bodies in a separate, bounded pool before admitting request
+// work. Health and bodyless requests do not compete for these slots.
+func (s *Service) bufferRequest(w http.ResponseWriter, r *http.Request) bool {
+	if r.ContentLength > maxV2RequestBody {
+		fail(w, ErrInvalid)
+		return false
+	}
+	select {
+	case s.bodySlots <- struct{}{}:
+		defer func() { <-s.bodySlots }()
+	default:
+		fail(w, ErrUnavailable)
+		return false
+	}
+	rc := http.NewResponseController(w)
+	deadline := time.Now().Add(2 * time.Second)
+	if d, ok := r.Context().Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if err := rc.SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		fail(w, ErrUnavailable)
+		return false
+	}
+	if r.Body == nil {
+		return true
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxV2RequestBody+1))
+	if err != nil || len(raw) > maxV2RequestBody {
+		fail(w, ErrInvalid)
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	return true
 }
 
 type privateWriter struct {

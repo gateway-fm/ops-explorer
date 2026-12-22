@@ -20,9 +20,9 @@ export function useNativePage<T>(path: string | null, decode: (raw: unknown) => 
   const identity = useSyncExternalStore(appSession.subscribe, appSession.snapshot).identity;
   const location = useLocation(), navigate = useNavigate();
   const owner = navigationOwner(identity, path, limit, filters);
-  const pointers = (location.state as {nativePages?: Record<string, unknown>} | null)?.nativePages;
+  const pointers = (location.state as {nativePages?: unknown} | null)?.nativePages;
   const [position, setPosition] = useState<{key: string; value: NativePosition}>();
-  const restored = owner ? restorePosition(owner, pointers?.[owner]) : undefined;
+  const restored = owner ? restorePosition(owner, pointers) : undefined;
   const candidate = owner && (position?.key === location.key && position.value.owner === owner ? position.value : restored);
   // eslint-disable-next-line react-hooks/purity -- a stale saved position is dropped at render time; it never extends access
   const current = candidate && candidate.expires > Date.now() ? candidate : owner && identity ? firstPosition(owner, identity.expires) : undefined;
@@ -34,7 +34,7 @@ export function useNativePage<T>(path: string | null, decode: (raw: unknown) => 
   useEffect(() => {
     if (!enabled || !current) return;
     savePosition(current); setPosition({key: location.key, value: current});
-    if (owner && (pointers?.[owner] === undefined || !restored)) persist(current);
+    if (owner && (pointers === undefined || !restored)) persist(current);
   }, [owner, enabled, location.key, current?.id]);
   const query = new URLSearchParams(filters); query.sort(); query.set('limit', String(limit));
   const endpoint = path && enabled && current ? readTarget(path, query, current.cursors[current.index]) : null;
@@ -42,7 +42,7 @@ export function useNativePage<T>(path: string | null, decode: (raw: unknown) => 
   return {...read, endpoint, index: current ? current.offset + current.index : 0, canPrevious: !!current?.index,
     trimmed: !!current?.offset,
     next: () => { if (current && read.data?.page.next) persist(advancePosition(current, read.data.page.next)); },
-    previous: () => { if (current && current.index > 0) persist({...current, index: current.index - 1}); },
+    previous: () => { if (current && current.index > 0) persist({...current, id: crypto.randomUUID(), index: current.index - 1}); },
     reset: () => {if (owner && identity) persist(firstPosition(owner, identity.expires)); read.refresh?.();},
   };
 }

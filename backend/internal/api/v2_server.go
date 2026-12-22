@@ -18,7 +18,7 @@ func NewV2(session *authv2.Service, provider *V2ReadClient, port int) (*Server, 
 		return nil, authv2.ErrInvalid
 	}
 	s := &Server{v2: session, v2Reads: provider, port: port, router: chi.NewRouter(), cfg: &ServerConfig{PrivacyMode: true, CookieSecure: "true", CORSAllowedOrigins: []string{session.Origin()}}}
-	s.router.Use(log.HTTPMiddleware)
+	s.router.Use(log.RouteHTTPMiddleware)
 	// The ingress wraps the router itself. Its registered-route preflight check
 	// therefore sees the same routes as real requests without running handlers.
 	s.router.Use(func(next http.Handler) http.Handler {

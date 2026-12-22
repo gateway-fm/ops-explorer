@@ -198,26 +198,19 @@ func (s *Server) requireStandalone(next http.Handler) http.Handler {
 	})
 }
 
-// PrivacyModeFromEnv reports privacy mode: PRIVACY_MODE set to anything but
-// "false", or PRIVACY_PROXY_URL set. This is not the frontend image's rule:
-// its entrypoint checks PRIVACY_MODE (anything but "false") and
-// VITE_PRIVACY_MODE ("true"), and never reads PRIVACY_PROXY_URL. The two
-// agree on PRIVACY_MODE, which docker-compose.privacy.yml sets on both.
+// PrivacyModeFromEnv reports whether this deployment uses OPS for private
+// reads. In privacy mode the public API has no index-backed routes.
 func PrivacyModeFromEnv(getenv func(string) string) bool {
 	if pm := strings.TrimSpace(getenv("PRIVACY_MODE")); pm != "" && pm != "false" {
 		return true
 	}
-	return strings.TrimSpace(getenv("PRIVACY_PROXY_URL")) != ""
+	return strings.TrimSpace(getenv("PRIVACY_PROXY_URL")) != "" ||
+		strings.TrimSpace(getenv("VITE_PRIVACY_MODE")) == "true" ||
+		strings.TrimSpace(getenv("EXPLORER_AUTH_PROTOCOL")) == "ops-v2" ||
+		strings.TrimSpace(getenv("VITE_AUTH_PROTOCOL")) == "ops-v2"
 }
 
-// AgentEndpointsFromEnv reads AGENT_ENDPOINTS ("true" or "false", unset =
-// false). It refuses "true" in privacy mode (PRIVACY_MODE set to anything but
-// "false", or PRIVACY_PROXY_URL set): the public-api reads the indexer
-// directly, past the Open Privacy Suite, so serving these pages there would
-// bypass redaction. The frontend image's entrypoint refuses
-// AGENT_ENDPOINTS=true on PRIVACY_MODE (anything but "false") or
-// VITE_PRIVACY_MODE=true instead; it does not read PRIVACY_PROXY_URL (see
-// PrivacyModeFromEnv).
+// AgentEndpointsFromEnv allows agent endpoints only on standalone builds.
 func AgentEndpointsFromEnv(getenv func(string) string) (bool, error) {
 	switch v := strings.TrimSpace(getenv("AGENT_ENDPOINTS")); v {
 	case "", "false":
@@ -226,11 +219,8 @@ func AgentEndpointsFromEnv(getenv func(string) string) (bool, error) {
 	default:
 		return false, fmt.Errorf("AGENT_ENDPOINTS must be true or false, got %q", v)
 	}
-	if pm := strings.TrimSpace(getenv("PRIVACY_MODE")); pm != "" && pm != "false" {
-		return false, fmt.Errorf("AGENT_ENDPOINTS=true is not allowed in privacy mode (PRIVACY_MODE=%s)", pm)
-	}
-	if strings.TrimSpace(getenv("PRIVACY_PROXY_URL")) != "" {
-		return false, errors.New("AGENT_ENDPOINTS=true is not allowed in privacy mode (PRIVACY_PROXY_URL is set)")
+	if PrivacyModeFromEnv(getenv) {
+		return false, errors.New("AGENT_ENDPOINTS=true is not allowed in privacy mode")
 	}
 	return true, nil
 }

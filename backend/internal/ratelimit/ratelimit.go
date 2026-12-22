@@ -5,6 +5,7 @@
 package ratelimit
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -56,9 +57,12 @@ func mustParseTrustedProxies(list string) []netip.Prefix {
 // Limiter is a per-client fixed-window rate limiter: each key may make limit
 // requests in a window that starts at its first request.
 type Limiter struct {
-	limit  int
-	window time.Duration
-	store  sync.Map
+	limit   int
+	window  time.Duration
+	store   sync.Map
+	maxKeys int
+	countMu sync.Mutex
+	keys    int
 	// trustedHops is how many proxies in front of this service append to
 	// X-Forwarded-For. The client is the entry the outermost of them appended:
 	// the trustedHops-th from the RIGHT. Entries left of it were sent by the
@@ -90,7 +94,15 @@ func New(limit int, window time.Duration) *Limiter {
 		trustedHops: 1,
 		hopPeers:    defaultProxyPeers,
 	}
-	go rl.cleanup()
+	go rl.cleanup(context.Background())
+	return rl
+}
+
+// NewBounded limits the number of active address buckets and ends cleanup
+// with the service. It trusts no forwarding headers until configured.
+func NewBounded(ctx context.Context, limit int, window time.Duration, maxKeys int) *Limiter {
+	rl := &Limiter{limit: limit, window: window, maxKeys: maxKeys}
+	go rl.cleanup(ctx)
 	return rl
 }
 
@@ -145,7 +157,7 @@ func (rl *Limiter) SetTrustedProxies(p []netip.Prefix) {
 // the client's address (see clientIP).
 func (rl *Limiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		d := rl.Take(rl.clientIP(r))
+		d := rl.TakeRequest(r)
 		d.WriteHeaders(w)
 		if !d.Allowed() {
 			d.Reject(w)
@@ -191,6 +203,16 @@ func (d Decision) Reject(w http.ResponseWriter) {
 func (rl *Limiter) Take(key string) Decision {
 	now := time.Now()
 
+	if rl.maxKeys > 0 {
+		rl.countMu.Lock()
+		defer rl.countMu.Unlock()
+		if _, exists := rl.store.Load(key); !exists {
+			if rl.keys >= rl.maxKeys {
+				return Decision{limit: rl.limit, reset: now.Add(rl.window), retryAfter: max(int(rl.window.Seconds()), 1)}
+			}
+			rl.keys++
+		}
+	}
 	val, _ := rl.store.LoadOrStore(key, &clientEntry{
 		count:     0,
 		windowEnd: now.Add(rl.window),
@@ -218,6 +240,9 @@ func (rl *Limiter) Take(key string) Decision {
 	}
 	return d
 }
+
+// TakeRequest counts a request against its configured client address.
+func (rl *Limiter) TakeRequest(r *http.Request) Decision { return rl.Take(rl.clientIP(r)) }
 
 // clientIP is the rate-limit key.
 //
@@ -331,20 +356,35 @@ func peerHost(r *http.Request) string {
 	return host
 }
 
-func (rl *Limiter) cleanup() {
+func (rl *Limiter) cleanup(ctx context.Context) {
 	ticker := time.NewTicker(rl.window)
 	defer ticker.Stop()
-	for range ticker.C {
-		now := time.Now()
-		rl.store.Range(func(key, value any) bool {
-			entry := value.(*clientEntry)
-			entry.mu.Lock()
-			expired := now.After(entry.windowEnd)
-			entry.mu.Unlock()
-			if expired {
-				rl.store.Delete(key)
-			}
-			return true
-		})
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			rl.expire(now)
+		}
 	}
+}
+
+func (rl *Limiter) expire(now time.Time) {
+	if rl.maxKeys > 0 {
+		rl.countMu.Lock()
+		defer rl.countMu.Unlock()
+	}
+	rl.store.Range(func(key, value any) bool {
+		entry := value.(*clientEntry)
+		entry.mu.Lock()
+		expired := !now.Before(entry.windowEnd)
+		if expired {
+			rl.store.Delete(key)
+			if rl.maxKeys > 0 {
+				rl.keys--
+			}
+		}
+		entry.mu.Unlock()
+		return true
+	})
 }

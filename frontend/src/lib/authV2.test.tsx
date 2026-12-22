@@ -73,7 +73,7 @@ describe('native Explorer entry uses the original signed-out presentation', () =
     expect(screen.queryByRole('button',{name:'Use current session'})).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'Check again',exact:true}));
     await waitFor(()=>expect(session.check).toHaveBeenCalledTimes(1));
-    expect(session.check).toHaveBeenCalledWith();expectNoPrivateDispatch();
+    expect(session.check).toHaveBeenCalledWith(true);expectNoPrivateDispatch();
   });
   it('shows a usable sign-in failure without swallowing it or making private reads',async()=>{
     session.login.mockRejectedValueOnce(Error('Unavailable'));render(<V2App/>);

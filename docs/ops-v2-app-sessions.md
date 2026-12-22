@@ -8,6 +8,15 @@ load legacy `.env` configuration, migrate a database, construct a raw RPC client
 start a chain-info poller or websocket hub, or use V1 SSO, refresh or JWKS lookup.
 The standalone build rejects this protocol selection.
 
+Use an ingress that buffers request bodies and rate-limits the original client
+address. The V2 BFF also limits each TCP peer to 600 requests per 10 seconds,
+with separate bounded admission for request bodies and for request handling.
+`/health/live` and `/health/ready` have independent admission. In privacy
+deployments set `AGENT_ENDPOINTS=false` and keep the raw public API and Indexer
+off the Explorer network. Configure outer proxies to omit browser paths,
+query strings and cookies from access logs. The native frontend disables
+nginx access logging and the API logs route patterns.
+
 Core identity remains an original signed OPS token. The browser receives three
 Secure, HttpOnly, host-only, SameSite=Lax cookies: a fixed browser binding, an
 encrypted five-minute OAuth context, and an opaque app authentication handle.

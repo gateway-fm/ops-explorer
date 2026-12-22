@@ -58,12 +58,19 @@ func fixture(t *testing.T) (*Service, *pgx.Conn, *atomic.Int64, *mldsa65.Private
 	if dsn == "" {
 		t.Skip("E2B_TEST_OWNER_DSN must name an owned local PostgreSQL fixture")
 	}
+	config, err := authv2test.FixtureConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
-	owner, e := pgx.Connect(ctx, dsn)
+	owner, e := pgx.ConnectConfig(ctx, config)
 	if e != nil {
 		t.Fatal("owned PostgreSQL unavailable")
 	}
 	t.Cleanup(func() { owner.Close(ctx) })
+	if err = authv2test.CheckFixtureMarker(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
 	s, key, bindings := testSource(t, "https://app.test", "https://ops.test")
 	m := s.StorageMetadata()
 	_, e = owner.Exec(ctx, `DELETE FROM explorer_sso_v2.contexts; DELETE FROM explorer_sso_v2.store_state`)

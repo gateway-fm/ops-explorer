@@ -22,6 +22,7 @@ import (
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"explorer/internal/authv2"
 	"explorer/internal/authv2admin"
@@ -48,6 +49,10 @@ func newWalletAppFixture(t *testing.T) *walletAppFixture {
 	dsn := os.Getenv("E2B_TEST_OWNER_DSN")
 	if dsn == "" {
 		t.Skip("E2B_TEST_OWNER_DSN must name an owned local PostgreSQL fixture")
+	}
+	config, err := authv2test.FixtureConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
 	}
 	f := &walletAppFixture{}
 	public, key, e := mldsa65.GenerateKey(rand.Reader)
@@ -85,6 +90,15 @@ func newWalletAppFixture(t *testing.T) *walletAppFixture {
 	source, e := authv2.ParseSource(raw, sha256.Sum256(raw))
 	if e != nil {
 		t.Fatal(e)
+	}
+	owner, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal("owned PostgreSQL unavailable")
+	}
+	err = authv2test.CheckFixtureMarker(t.Context(), owner)
+	_ = owner.Close(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
 	if e = authv2admin.Run(t.Context(), dsn, source, "drained-recover", true); e != nil {
 		t.Fatal("owned drained fixture initialization", e)
@@ -239,6 +253,9 @@ func TestV2WalletCaptureChangesBeforeAndAfterForward(t *testing.T) {
 				}
 			}
 			r := f.request("GET", "/api/eth/addresses", body)
+			// Net/http admits a zero-length GET. The in-process reader pauses
+			// between session capture and forwarding without adding any bytes.
+			r.ContentLength = 0
 			out := httptest.NewRecorder()
 			done := make(chan struct{})
 			go func() { defer close(done); f.server.Handler().ServeHTTP(out, r) }()

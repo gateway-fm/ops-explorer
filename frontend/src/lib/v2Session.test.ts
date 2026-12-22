@@ -29,11 +29,43 @@ describe('one original app activation owns private requests', () => {
   });
   it('does not let an older logout finally clear a newly accepted context', async () => {
     const pending = deferred<Response>();
-    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(response({}, 409)).mockResolvedValueOnce(response(second));
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(response(second));
     const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
-    const logout = session.logout(); await session.check(); await session.check(true);
+    const logout = session.logout();
+    const newer = notice(second.session_id);
+    localStorage.setItem(noticeKey, newer);
+    session.notice(event(newer));
+    await session.check(true);
     pending.resolve(response({ logged_out: true })); await expect(logout).rejects.toThrow('App context changed');
     expect(session.snapshot().identity?.activation).toBe(second.session_id);
+  });
+  it('keeps the explicit account confirmation after a failed status refresh', async () => {
+    const transport = vi.fn().mockResolvedValueOnce(response(first))
+      .mockResolvedValueOnce(response({}, 409)).mockRejectedValueOnce(Error('offline'))
+      .mockResolvedValueOnce(response(second)).mockResolvedValueOnce(response(second));
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch);
+    await session.check();
+    await session.check();
+    await session.check();
+    await session.check();
+    expect(session.snapshot().identity).toBeNull();
+    expect(session.snapshot().changed).toBe(true);
+    await session.check(true);
+    expect(session.snapshot().identity?.actor).toBe(second.did);
+  });
+  it('keeps sign-out in control while a passive check runs', async () => {
+    const pending = deferred<Response>();
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockReturnValueOnce(pending.promise);
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch);
+    await session.check();
+    session.onClear(() => { void session.check(); });
+    const logout = session.logout();
+    expect(session.snapshot().identity).toBeNull();
+    await session.check();
+    expect(transport).toHaveBeenCalledTimes(2);
+    pending.resolve(response({ logged_out: true }));
+    await logout;
+    expect(JSON.parse(localStorage.getItem(noticeKey)!).activation).toBeNull();
   });
   it('clears every original token activation, including same-actor renewal, and suspends permanently', async () => {
     const next = { ...first, session_id: second.session_id };
@@ -44,8 +76,9 @@ describe('one original app activation owns private requests', () => {
     expect(transport).toHaveBeenCalledTimes(3); await expect(session.request('/blocks')).rejects.toThrow('Sign in required');
   });
   it('rejects wrong protocols, expired values, extra identity on false and malformed session IDs', () => {
-    for (const bad of [{ ...first, protocol: 'v1' }, { ...first, expires_at: 1000 }, { ...first, expires_at: 1331 }, { protocol: 'ops-v2', authenticated: false, did: first.did }, { ...first, session_id: 'not-a-session' }]) expect(() => parseStatus(bad, 1000)).toThrow();
+    for (const bad of [{ ...first, protocol: 'v1' }, { ...first, expires_at: 1000 }, { ...first, expires_at: 1601 }, { protocol: 'ops-v2', authenticated: false, did: first.did }, { ...first, session_id: 'not-a-session' }]) expect(() => parseStatus(bad, 1000)).toThrow();
     expect(parseStatus(first, 1000)?.actor).toBe(first.did);
+    expect(parseStatus({ ...first, expires_at: 1600 }, 1000)?.expires).toBe(1600);
   });
 });
 
@@ -81,10 +114,10 @@ describe('single opaque cross-document activation notice', () => {
     await expect(pending).rejects.toThrow('App context changed'); expect(a.snapshot().identity).toBeNull(); expect(localStorage.getItem(noticeKey)).toBe(current);
   });
   it('does not let held successful logout remove B notice or a newer tab intent', async () => {
-    const held = deferred<unknown>(), transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce({ ok: true, status: 200, json: () => held.promise });
+    const held = deferred<Response>(), transport = vi.fn().mockResolvedValueOnce(response(first)).mockReturnValueOnce(held.promise);
     const a = new AppSession('/api', () => 1000, transport as typeof fetch); await a.check(); const pending = a.logout(); await Promise.resolve();
     const b = new AppSession('/api', () => 1000, freshStatus(second) as typeof fetch); await b.check(); const current = localStorage.getItem(noticeKey);
-    sessionStorage.setItem(intentKey, 'newer-tab-intent'); held.resolve({ logged_out: true }); await expect(pending).rejects.toThrow('App context changed');
+    sessionStorage.setItem(intentKey, 'newer-tab-intent'); held.resolve(response({ logged_out: true })); await expect(pending).rejects.toThrow('App context changed');
     expect(localStorage.getItem(noticeKey)).toBe(current); expect(sessionStorage.getItem(intentKey)).toBe('newer-tab-intent'); expect(b.snapshot().identity?.actor).toBe(second.did);
   });
   it('fences held login JSON before an old renewal intent or navigation can publish', async () => {
@@ -179,7 +212,7 @@ describe('per-viewer browser state ends with the viewer', () => {
     const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response({ logged_out: true }));
     const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
     const p = save(first); sessionStorage.setItem(intentKey, intent());
-    window.history.replaceState({ usr: { nativePages: { [p.owner]: p } }, key: 'k', idx: 0 }, '');
+    window.history.replaceState({ usr: { nativePages: [p.id] }, key: 'k', idx: 0 }, '');
     await session.logout();
     expect(sessionStorage.getItem(navigationKey)).toBeNull(); expect(sessionStorage.getItem(intentKey)).toBeNull();
     expect(window.history.state.usr).toEqual({});

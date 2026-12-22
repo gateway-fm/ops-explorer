@@ -163,6 +163,7 @@ echo "refused configurations:"
 expect_refused privacy-on 'not allowed in privacy mode' AGENT_ENDPOINTS=true PRIVACY_MODE=true
 expect_refused privacy-on-1 'not allowed in privacy mode' AGENT_ENDPOINTS=true PRIVACY_MODE=1
 expect_refused vite-privacy-on 'not allowed in privacy mode' AGENT_ENDPOINTS=true VITE_PRIVACY_MODE=true
+expect_refused ops-v2-on 'not allowed in privacy mode' AGENT_ENDPOINTS=true VITE_AUTH_PROTOCOL=ops-v2
 expect_refused unknown 'must be true or false' AGENT_ENDPOINTS=yes
 
 if [ "$fails" != 0 ]; then

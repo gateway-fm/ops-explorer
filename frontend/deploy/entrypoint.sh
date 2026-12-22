@@ -38,8 +38,9 @@ AGENT_CONF_SRC="/etc/nginx/agent-endpoints.d"
 rm -f "$AGENT_CONF_DIR"/*.conf
 case "${AGENT_ENDPOINTS:-false}" in
   true)
-    if [ "${PRIVACY_MODE:-false}" != "false" ] || [ "${VITE_PRIVACY_MODE:-false}" = "true" ]; then
-      echo "AGENT_ENDPOINTS=true is not allowed in privacy mode (PRIVACY_MODE=${PRIVACY_MODE:-}, VITE_PRIVACY_MODE=${VITE_PRIVACY_MODE:-})" >&2
+    if [ "${PRIVACY_MODE:-false}" != "false" ] || [ "${VITE_PRIVACY_MODE:-false}" = "true" ] ||
+       [ "${VITE_AUTH_PROTOCOL:-}" = "ops-v2" ] || [ "${EXPLORER_AUTH_PROTOCOL:-}" = "ops-v2" ]; then
+      echo "AGENT_ENDPOINTS=true is not allowed in privacy mode" >&2
       exit 1
     fi
     cp "$AGENT_CONF_SRC/agent-endpoints-on.conf" "$AGENT_CONF_DIR/agent-endpoints.conf"
@@ -54,6 +55,14 @@ case "${AGENT_ENDPOINTS:-false}" in
     exit 1
     ;;
 esac
+
+# The native privacy API already logs route patterns. The edge must not
+# record browser locations or OAuth callback query parameters.
+if [ "${VITE_AUTH_PROTOCOL:-}" = "ops-v2" ] || [ "${EXPLORER_AUTH_PROTOCOL:-}" = "ops-v2" ]; then
+  printf '%s\n' 'access_log off;' > /etc/nginx/conf.d/00-native-access-log.conf || exit 1
+else
+  rm -f /etc/nginx/conf.d/00-native-access-log.conf
+fi
 
 # Start nginx
 exec nginx -g "daemon off;"
