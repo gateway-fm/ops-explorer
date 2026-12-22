@@ -15,6 +15,14 @@ beforeEach(() => { localStorage.clear(); sessionStorage.clear(); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
 describe('one original app activation owns private requests', () => {
+  it('does not cancel a private response that was read to its end', async () => {
+    const body = response({ items: [] }), source = body.body!, cancel = vi.fn(), getReader = source.getReader.bind(source);
+    vi.spyOn(source, 'getReader').mockImplementation((() => { const reader = getReader(), original = reader.cancel.bind(reader); reader.cancel = (reason?: unknown) => { cancel(); return original(reason); }; return reader; }) as typeof source.getReader);
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(body);
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
+    await expect(session.read('/v2/explorer/blocks')).resolves.toEqual({ items: [] });
+    expect(cancel).not.toHaveBeenCalled();
+  });
   it('rejects stale query results after an awaited body and explicit account adoption', async () => {
     const body = deferred<unknown>();
     const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce({ ok: true, status: 200, json: () => body.promise }).mockResolvedValueOnce(response({ error: 'session_changed' }, 409)).mockResolvedValueOnce(response(second));

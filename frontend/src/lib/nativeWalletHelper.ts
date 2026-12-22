@@ -124,11 +124,13 @@ async function readContext(
     );
   const reader = response.body.getReader();
   let raw = '',
-    bytes = 0;
+    bytes = 0,
+    ended = false;
   const decoder = new TextDecoder('utf-8', { fatal: true });
   try {
     for (;;) {
       const next = await reader.read();
+      ended = next.done;
       operation.check();
       if (next.done) break;
       bytes += next.value.byteLength;
@@ -139,7 +141,8 @@ async function readContext(
     operation.check();
     return JSON.parse(raw);
   } finally {
-    void reader.cancel().catch(() => {});
+    // Cancel only a body left unread; see boundedBody in v2Session.ts.
+    if (!ended) void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
