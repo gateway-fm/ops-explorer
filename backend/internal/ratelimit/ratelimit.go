@@ -99,9 +99,10 @@ func New(limit int, window time.Duration) *Limiter {
 }
 
 // NewBounded limits the number of active address buckets and ends cleanup
-// with the service. It trusts no forwarding headers until configured.
+// with the service. It keys clients like New: one proxy hop, trusted only from
+// loopback, private and shared-address peers, until a KeyConfig says otherwise.
 func NewBounded(ctx context.Context, limit int, window time.Duration, maxKeys int) *Limiter {
-	rl := &Limiter{limit: limit, window: window, maxKeys: maxKeys}
+	rl := &Limiter{limit: limit, window: window, maxKeys: maxKeys, trustedHops: 1, hopPeers: defaultProxyPeers}
 	go rl.cleanup(ctx)
 	return rl
 }

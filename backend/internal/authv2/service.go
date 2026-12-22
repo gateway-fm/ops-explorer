@@ -99,6 +99,15 @@ func (s *Service) SetupJSON() []byte {
 	}
 	return s.source.SetupJSON()
 }
+
+// SetIngressKeys selects how the request limit tells clients apart, from
+// RATE_LIMIT_TRUSTED_PROXIES and RATE_LIMIT_TRUSTED_HOPS. Call before serving.
+func (s *Service) SetIngressKeys(k ratelimit.KeyConfig) {
+	if s != nil && s.ingress != nil {
+		k.Apply(s.ingress)
+	}
+}
+
 func (s *Service) Ready() bool {
 	return s != nil && s.source != nil && s.store != nil && !s.store.closed.Load()
 }

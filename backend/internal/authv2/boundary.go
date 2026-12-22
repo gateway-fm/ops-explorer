@@ -99,12 +99,11 @@ func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string)
 			}
 			w.origin = s.source.spec.AppOrigin
 		}
-		probe := r.Method == http.MethodGet && (r.URL.Path == "/health/live" || r.URL.Path == "/health/ready")
-		if (!probe || r.URL.Path == "/health/ready") && !s.Ready() {
+		if !s.Ready() {
 			fail(w, ErrUnavailable)
 			return
 		}
-		if !probe && s.ingress != nil {
+		if s.ingress != nil {
 			if decision := s.ingress.TakeRequest(r); !decision.Allowed() {
 				decision.Reject(w)
 				return
@@ -160,10 +159,6 @@ func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string)
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
 			(r.ContentLength != 0 || len(r.TransferEncoding) != 0) {
 			fail(w, ErrInvalid)
-			return
-		}
-		if probe {
-			next.ServeHTTP(w, r)
 			return
 		}
 		if r.Method == http.MethodPost && methodAllowed != nil && methodAllowed(r.URL.Path, r.Method) && s.bodySlots != nil {

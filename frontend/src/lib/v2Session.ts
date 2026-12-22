@@ -98,7 +98,9 @@ const exactKeys = (value: object, allowed: string[]) => Object.keys(value).every
 const noticeKey = 'ops-v2-app-activation';
 interface ActivationNotice { v: 1; revision: string; activation: string | null }
 interface NoticeSnapshot { raw: string | null; value: ActivationNotice | null }
-interface Owner { epoch: number; operation: number }
+// `operation` orders sign-in and sign-out; `status` orders status checks
+// among themselves, so a check never takes ownership from a sign-in or sign-out.
+interface Owner { epoch: number; operation: number; status?: number }
 const validUUID = (value: unknown): value is string => typeof value === 'string' && uuid.test(value) && value !== '00000000-0000-0000-0000-000000000000';
 function readNotice(): NoticeSnapshot {
   const raw = localStorage.getItem(noticeKey);
@@ -151,6 +153,7 @@ export class AppSession {
   private state: SessionState = { identity: null, loading: true, changed: false, error: null };
   private epoch = 0;
   private operation = 0;
+  private status = 0;
   private live = true;
   private loggingOut: Owner | null = null;
   private listeners = new Set<() => void>();
@@ -265,7 +268,7 @@ export class AppSession {
     } catch { this.noticeUnavailable(); return null; }
   }
   private fence(owner: Owner, notice: NoticeSnapshot, activation?: string, operation = true): boolean {
-    if (!this.current(owner.epoch, activation) || operation && owner.operation !== this.operation) return false;
+    if (!this.current(owner.epoch, activation) || operation && owner.operation !== this.operation || owner.status !== undefined && owner.status !== this.status) return false;
     try {
       const current = readNotice();
       if (current.raw !== notice.raw || this.observedNotice !== notice.raw) {
@@ -308,7 +311,9 @@ export class AppSession {
   async check(explicit = false) {
     if (!this.live || this.loggingOut?.epoch === this.epoch) return;
     let notice = this.captureNotice(); if (!notice) return;
-    let owner = { epoch: this.epoch, operation: ++this.operation };
+    // A check started before a sign-in or sign-out loses to it; one started
+    // during it neither discards its result nor publishes after it clears.
+    let owner: Owner = { epoch: this.epoch, operation: this.operation, status: ++this.status };
     const selected = this.state.identity;
     try {
       const headers: Record<string, string> = {};
@@ -330,7 +335,7 @@ export class AppSession {
       if (!selected || identity.activation !== selected.activation) {
         const replacingViewer = !ownedRenewal && (this.state.changed || selected !== null);
         if (intent && !ownedRenewal) { this.clear(true, 'The renewed account does not match.'); return; }
-        owner = this.clear(false, null, undefined, selected ? 'forget' : identity);
+        owner = { ...this.clear(false, null, undefined, selected ? 'forget' : identity), status: owner.status };
         if (!this.fence(owner, notice)) return;
         if (replacingViewer && !leavePrivateRoute()) {
           this.clear(true, 'Unable to clear the previous page. Open Explorer again to continue.');

@@ -22,17 +22,37 @@ func NewV2(session *authv2.Service, provider *V2ReadClient, port int) (*Server, 
 	// The ingress wraps the router itself. Its registered-route preflight check
 	// therefore sees the same routes as real requests without running handlers.
 	s.router.Use(func(next http.Handler) http.Handler {
-		return session.Boundary(next, func(path, method string) bool {
+		bounded := session.Boundary(next, func(path, method string) bool {
 			if method != "GET" && method != "HEAD" && method != "POST" && method != "DELETE" {
 				return false
 			}
 			return s.router.Match(chi.NewRouteContext(), method, path)
 		})
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Orchestrators probe the pod by its own address, not the app's
+			// public host, and a probe must answer while private requests
+			// hold every slot. The probes read only local process state, so
+			// they skip the app ingress; every other route keeps it.
+			if r.Method == "GET" && r.URL.RawPath == "" && (r.URL.Path == "/health/live" || r.URL.Path == "/health/ready") {
+				w.Header().Set("Cache-Control", "no-store")
+				next.ServeHTTP(w, r)
+				return
+			}
+			bounded.ServeHTTP(w, r)
+		})
 	})
 	// V1's /health reports the V1 chain data source, which this API does not
 	// have, so V2 serves only its own liveness and readiness probes.
 	s.router.Get("/health/live", s.handleLivenessCheck)
-	s.router.Get("/health/ready", s.handleReadinessCheck)
+	s.router.Get("/health/ready", func(w http.ResponseWriter, r *http.Request) {
+		// Readiness also follows the session store; liveness does not.
+		if !session.Ready() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			writeJSON(w, map[string]any{"ready": false, "reason": "session store unavailable"})
+			return
+		}
+		s.handleReadinessCheck(w, r)
+	})
 	s.router.Get("/version", s.handleVersion)
 	for _, route := range []string{"/api/auth/login", "/api/auth/callback", "/api/auth/status", "/api/auth/logout"} {
 		method := "GET"

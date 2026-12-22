@@ -9,9 +9,16 @@ start a chain-info poller or websocket hub, or use V1 SSO, refresh or JWKS looku
 The standalone build rejects this protocol selection.
 
 Use an ingress that buffers request bodies and rate-limits the original client
-address. The V2 BFF also limits each TCP peer to 600 requests per 10 seconds,
+address. The V2 API also limits each client to 600 requests per 10 seconds,
 with separate bounded admission for request bodies and for request handling.
-`/health/live` and `/health/ready` have independent admission. In privacy
+By default it trusts one proxy hop, such as the frontend container, from
+loopback, private and shared-address peers, and takes the client from the
+`X-Forwarded-For` entry that proxy added. Set `RATE_LIMIT_TRUSTED_PROXIES` to
+the proxy addresses (comma-separated IPs or CIDRs) when they are public or there
+is more than one, or `RATE_LIMIT_TRUSTED_HOPS=0` when clients reach the API
+directly. An invalid value stops startup. `/health/live` and `/health/ready`
+are never limited; readiness answers 503 while the session store is unavailable.
+In privacy
 deployments set `AGENT_ENDPOINTS=false` and keep the raw public API and Indexer
 off the Explorer network. Configure outer proxies to omit browser paths,
 query strings and cookies from access logs. The native frontend disables
@@ -105,9 +112,11 @@ capabilities. Runtime checks the exact structural catalog and effective role
 powers at startup and on every operation, including literal temp-lookalike
 schema names. Actual temporary tables remain compatible.
 
-The offline owner command is `go run ./cmd/sso-v2-admin -source FILE -sha256 SHA
+The offline owner command is `sso-v2-admin -source FILE -sha256 SHA
 -action migrate`, with the owner DSN supplied only to that process through
-`EXPLORER_SSO_OWNER_DSN`. Run `-action initialize` once on an empty deployment.
+`EXPLORER_SSO_OWNER_DSN`. The `block-explorer-api-privacy` image includes it as
+`/sso-v2-admin` (`docker run --entrypoint /sso-v2-admin ...`); from source it is
+`go run ./cmd/sso-v2-admin`. Run `-action initialize` once on an empty deployment.
 The SSO migration set is separate from the legacy verification migration set.
 The ML-DSA-65 upgrade requires migration 002, which widens encrypted token
 storage to hold a 20 KiB bearer and its encryption overhead. On an existing V2
@@ -122,7 +131,12 @@ clears every old context, even if the epoch was reused. It never reconstructs a
 token or keeps an old handle alive. An uncertain owner command must be
 investigated while traffic remains drained; runtime does not repair state.
 
-Build the browser entry with `vite build --config vite.v2.config.ts` and serve
+The `block-explorer-frontend` image carries both browser entries. Set
+`EXPLORER_AUTH_PROTOCOL=ops-v2` on the frontend container, as on the API, to
+serve the V2 entry; unset, it serves the V1 app, and any other value stops the
+container, as does an image whose V2 entry is missing. `AGENT_ENDPOINTS=true`
+is refused with the V2 entry. From source,
+build the entry with `vite build --config vite.v2.config.ts` and serve
 `index-v2.html` for its document paths. Supply public `/config.js` when runtime
 API/base-path configuration is needed. The V2 entry selects the V2 provider even
 without a runtime protocol override and makes no external font request. Open it
@@ -139,7 +153,7 @@ link rather than transporting credentials through an iframe.
 | `POST /api/auth/logout` | Empty JSON `{}` and exact activation header; conditionally revokes only this app context after known commit. It sends no auth-cookie deletion and does not revoke the OPS family. |
 | `GET /api/v2/self` | Returns the independently verified own identity, original expiry and mapped organizations. It has no subject selector or user directory. |
 | `POST /api/v2/rpc/{org}` | A bounded single-request allowlist for reads, estimates, fee data and transaction lookup through fixed OPS RPC. Own verified organization membership and the original app capture are checked; wallet sends and signing methods are excluded. An OPS error reaches the browser as a fixed code and message only, without upstream text or data. |
-| `GET /health/live`, `GET /health/ready` | Liveness and readiness probes. The V1 `/health` route reports the V1 chain data source and is not served in V2. |
+| `GET /health/live`, `GET /health/ready` | Liveness and readiness probes. They answer on the pod's own address, outside the request limit and while every private request slot is busy, so Kubernetes probes need no Host header. Readiness answers 503 while the session store is unavailable. The V1 `/health` route reports the V1 chain data source and is not served in V2. |
 
 Every authenticated data request carries the captured app activation in
 `X-OPS-App-Session`. Source/epoch, the actual encrypted token bytes, cookie hashes,

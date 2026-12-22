@@ -26,7 +26,9 @@ ENV VITE_NETWORK_NAME=$VITE_NETWORK_NAME
 ENV VITE_NETWORK_CURRENCY=$VITE_NETWORK_CURRENCY
 ENV VITE_RPC_URL=$VITE_RPC_URL
 
-RUN npm run build
+# Both browser entries: the V1 app in dist/ and the OPS V2 entry in dist-v2/.
+# EXPLORER_AUTH_PROTOCOL selects one at container startup (deploy/entrypoint.sh).
+RUN npm run build && node node_modules/vite/bin/vite.js build --config vite.v2.config.ts
 
 # The nginx runtime without the built app; frontend/deploy/test-nginx.sh
 # builds this target alone to test the routing.
@@ -40,7 +42,7 @@ COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY nginx/agent-endpoints-on.conf nginx/agent-endpoints-off.conf /etc/nginx/agent-endpoints.d/
 
 # Create nginx cache/pid directories writable by non-root
-RUN mkdir -p /var/cache/nginx /var/run /etc/nginx/agent-endpoints && \
+RUN mkdir -p /var/cache/nginx /var/run /etc/nginx/agent-endpoints /usr/share/nginx/ui-v2 && \
     chown -R nginx:nginx /var/cache/nginx /var/run /usr/share/nginx/html /etc/nginx/conf.d /etc/nginx/agent-endpoints && \
     sed -i 's|/run/nginx.pid|/tmp/nginx.pid|' /etc/nginx/nginx.conf
 
@@ -57,3 +59,4 @@ ENTRYPOINT ["/entrypoint.sh"]
 FROM runtime
 
 COPY --from=builder --chown=nginx:nginx /app/dist /usr/share/nginx/html
+COPY --from=builder /app/dist-v2 /usr/share/nginx/ui-v2
