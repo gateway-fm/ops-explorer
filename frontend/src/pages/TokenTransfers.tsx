@@ -1,3 +1,5 @@
+import { TransferTypeTabs } from '../components/TransferTypeTabs';
+import { TransferMethodBadge as MethodBadge } from '../components/TransferMethodBadge';
 import { useQuery } from '@tanstack/react-query';
 
 import { Link, useSearchParams } from 'react-router-dom';
@@ -14,12 +16,6 @@ import { ArrowRight } from 'lucide-react';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 
-// Token-standard filter tabs. `value` is the API `type` query param ('' = all).
-const FILTERS: { label: string; value: string }[] = [
-  { label: 'All', value: '' },
-  { label: 'ERC-20', value: 'ERC20' },
-  { label: 'ERC-721', value: 'ERC721' },
-];
 
 function methodOf(t: TokenTransfer): string {
   if (t.from === ZERO) return 'mint';
@@ -66,27 +62,7 @@ export default function TokenTransfers() {
         }
       />
 
-      {/* Token-standard filter */}
-      <div className="flex items-center gap-1 border-b border-neutral-200">
-        {FILTERS.map((f) => {
-          const isActive = type === f.value;
-          return (
-            <button
-              key={f.value || 'all'}
-              onClick={() => handleFilterChange(f.value)}
-              className={[
-                'relative -mb-px px-4 py-2.5 text-sm font-medium transition-colors',
-                isActive ? 'text-primary' : 'text-neutral-500 hover:text-neutral-800',
-              ].join(' ')}
-            >
-              {f.label}
-              {isActive && (
-                <span className="absolute inset-x-3 -bottom-px h-0.5 rounded-full bg-primary" />
-              )}
-            </button>
-          );
-        })}
-      </div>
+      <TransferTypeTabs active={type} onChange={handleFilterChange}/>
 
       <div className="card">
         {isLoading ? (
@@ -231,19 +207,5 @@ export default function TokenTransfers() {
         )}
       </div>
     </div>
-  );
-}
-
-function MethodBadge({ method }: { method: string }) {
-  const tone =
-    method === 'mint'
-      ? 'bg-primary/10 text-primary'
-      : method === 'burn'
-      ? 'bg-error-50 text-error-700 dark:bg-error-500/10 dark:text-error-500'
-      : 'bg-neutral-200/60 text-neutral-700';
-  return (
-    <span className={`inline-flex items-center rounded-md px-2 py-0.5 font-mono text-xs ${tone}`}>
-      {method}
-    </span>
   );
 }
