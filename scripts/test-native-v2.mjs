@@ -7,7 +7,8 @@ if (!process.env.E2B_TEST_OWNER_DSN) throw new Error('E2B_TEST_OWNER_DSN must na
 const backend = fileURLToPath(new URL('../backend/', import.meta.url))
 const required = ['TestTLSCallbackOriginalTokenAndOneUse', 'TestPrivateFirstByteAllPaths',
   'TestDurableCallbackCommitWithheldNeverEmitsOrReplays', 'TestV2ReadActualSessionLosslessWireAndChangedCapture',
-  'TestV2DisclosureActualSessionCheckedWireAndChangedCapture', 'TestV2WalletCaptureChangesBeforeAndAfterForward']
+  'TestV2DisclosureActualSessionCheckedWireAndChangedCapture', 'TestV2WalletCaptureChangesBeforeAndAfterForward',
+  'TestV2ServesOnlyItsOwnProbes']
 const selected = process.argv[2] === 'prepare' ? ['TestPrepareOwnedV2Database'] : required
 if (process.argv.length > 3 || process.argv[2] && process.argv[2] !== 'prepare') throw new Error('Usage: node scripts/test-native-v2.mjs [prepare]')
 const child = spawn(process.env.GO ?? 'go', ['test', '-json', '-p', '1', '-tags', 'privacy', '-count=1', '-timeout', '5m',

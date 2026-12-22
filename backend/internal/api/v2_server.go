@@ -29,7 +29,8 @@ func NewV2(session *authv2.Service, provider *V2ReadClient, port int) (*Server, 
 			return s.router.Match(chi.NewRouteContext(), method, path)
 		})
 	})
-	s.router.Get("/health", s.handleHealthCheck)
+	// V1's /health reports the V1 chain data source, which this API does not
+	// have, so V2 serves only its own liveness and readiness probes.
 	s.router.Get("/health/live", s.handleLivenessCheck)
 	s.router.Get("/health/ready", s.handleReadinessCheck)
 	s.router.Get("/version", s.handleVersion)

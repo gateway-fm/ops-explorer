@@ -147,6 +147,54 @@ func nativeRPCResponse(raw []byte, id string) bool {
 	_, rpcError := v["error"]
 	return result != rpcError && (!rpcError || len(v["error"]) > 0 && v["error"][0] == '{')
 }
+
+// nativeRPCErrorMessages is the closed set of JSON-RPC error codes the
+// browser may receive, each with its fixed message. Upstream message text and
+// error data are never forwarded; any other code becomes "unavailable".
+var nativeRPCErrorMessages = map[int64]string{
+	3:      "execution reverted",
+	-32000: "execution failed",
+	-32001: "not authorized",
+	-32002: "unavailable",
+	-32003: "blocked by policy",
+	-32004: "submission outcome unknown",
+	-32600: "invalid request",
+	-32601: "method not found",
+	-32602: "invalid params",
+	-32603: "internal error",
+	-32700: "parse error",
+}
+
+// nativeRPCClientBody validates an OPS JSON-RPC response for the request id
+// and returns the body for the browser: a result unchanged, an error reduced
+// to a fixed code and message.
+func nativeRPCClientBody(raw []byte, id string) ([]byte, bool) {
+	if !nativeRPCResponse(raw, id) {
+		return nil, false
+	}
+	v, e := nativeStrictObject(raw, nativeRPCResponseLimit, "jsonrpc", "id", "result", "error")
+	if e != nil {
+		return nil, false
+	}
+	upstream, failed := v["error"]
+	if !failed {
+		return raw, true
+	}
+	code := int64(-32002)
+	var detail struct {
+		Code json.RawMessage `json:"code"`
+	}
+	if json.Unmarshal(upstream, &detail) == nil {
+		if n, e := strconv.ParseInt(string(detail.Code), 10, 64); e == nil {
+			if _, known := nativeRPCErrorMessages[n]; known {
+				code = n
+			}
+		}
+	}
+	message, _ := json.Marshal(nativeRPCErrorMessages[code])
+	return []byte(`{"jsonrpc":"2.0","id":` + id + `,"error":{"code":` + strconv.FormatInt(code, 10) + `,"message":` + string(message) + `}}`), true
+}
+
 func nativeSessionFailure(w http.ResponseWriter, e error) {
 	status, code := 503, "temporarily_unavailable"
 	if errors.Is(e, authv2.ErrChanged) {
@@ -301,7 +349,8 @@ func (s *Server) handleV2NativeRPC(w http.ResponseWriter, r *http.Request) {
 		nativeSessionFailure(w, e)
 		return
 	}
-	if !nativeRPCResponse(response, id) {
+	body, ok := nativeRPCClientBody(response, id)
+	if !ok {
 		nativeSessionFailure(w, authv2.ErrUnavailable)
 		return
 	}
@@ -310,5 +359,5 @@ func (s *Server) handleV2NativeRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(response)
+	_, _ = w.Write(body)
 }

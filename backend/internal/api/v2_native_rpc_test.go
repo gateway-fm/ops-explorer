@@ -230,3 +230,30 @@ func TestNativeSelfOwnGroupsActualSessionInterop(t *testing.T) {
 		}
 	}
 }
+
+// OPS JSON-RPC errors reach the browser as a fixed code and message only:
+// no upstream message text and no error data. Results pass through unchanged.
+func TestNativeRPCClientErrorsAreClosed(t *testing.T) {
+	const id = `"abi-1"`
+	for upstream, want := range map[string]string{
+		`{"jsonrpc":"2.0","id":"abi-1","error":{"code":3,"message":"execution reverted: detail","data":"0x08c379a0"}}`: `{"jsonrpc":"2.0","id":"abi-1","error":{"code":3,"message":"execution reverted"}}`,
+		`{"jsonrpc":"2.0","id":"abi-1","error":{"code":-32001,"message":"not authorized: rule 7"}}`:                    `{"jsonrpc":"2.0","id":"abi-1","error":{"code":-32001,"message":"not authorized"}}`,
+		`{"jsonrpc":"2.0","id":"abi-1","error":{"code":-32602,"message":"invalid argument 0: bad hex"}}`:               `{"jsonrpc":"2.0","id":"abi-1","error":{"code":-32602,"message":"invalid params"}}`,
+		`{"jsonrpc":"2.0","id":"abi-1","error":{"code":-32099,"message":"pq: relation \"x\" does not exist"}}`:         `{"jsonrpc":"2.0","id":"abi-1","error":{"code":-32002,"message":"unavailable"}}`,
+		`{"jsonrpc":"2.0","id":"abi-1","error":{"code":"3","message":"execution reverted"}}`:                           `{"jsonrpc":"2.0","id":"abi-1","error":{"code":-32002,"message":"unavailable"}}`,
+		`{"jsonrpc":"2.0","id":"abi-1","error":{"code":3.5,"message":"execution reverted"}}`:                           `{"jsonrpc":"2.0","id":"abi-1","error":{"code":-32002,"message":"unavailable"}}`,
+		`{"jsonrpc":"2.0","id":"abi-1","result":"0x01"}`:                                                               `{"jsonrpc":"2.0","id":"abi-1","result":"0x01"}`,
+	} {
+		got, ok := nativeRPCClientBody([]byte(upstream), id)
+		if !ok || string(got) != want {
+			t.Errorf("%s\n got %s (%v)\nwant %s", upstream, got, ok, want)
+		}
+	}
+	if _, ok := nativeRPCClientBody([]byte(`{"jsonrpc":"2.0","id":2,"result":"0x"}`), id); ok {
+		t.Fatal("mismatched id accepted")
+	}
+	got, ok := nativeRPCClientBody([]byte(`{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"execution failed: x"}}`), `7`)
+	if !ok || string(got) != `{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"execution failed"}}` {
+		t.Fatalf("numeric id: %s %v", got, ok)
+	}
+}

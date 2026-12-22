@@ -1,7 +1,8 @@
 # OPS v2 confidential app sessions
 
 The privacy build provides a separate OPS v2 browser entry and confidential BFF
-session. Select `EXPLORER_AUTH_PROTOCOL=ops-v2`. The selected startup reads an
+session. Select `EXPLORER_AUTH_PROTOCOL=ops-v2` in the process environment; set
+only in a `.env` file, it stops startup rather than starting V1. The selected startup reads an
 approved source file and its exact SHA-256 before opening a listener. It does not
 load legacy `.env` configuration, migrate a database, construct a raw RPC client,
 start a chain-info poller or websocket hub, or use V1 SSO, refresh or JWKS lookup.
@@ -128,7 +129,8 @@ link rather than transporting credentials through an iframe.
 | `GET /api/auth/status` | `{protocol:"ops-v2",authenticated:false}` or verified own `did`, `source_profile`, `session_id`, `expires_at`. The activation header is optional here; a mismatch returns 409 without another account's identity. |
 | `POST /api/auth/logout` | Empty JSON `{}` and exact activation header; conditionally revokes only this app context after known commit. It sends no auth-cookie deletion and does not revoke the OPS family. |
 | `GET /api/v2/self` | Returns the independently verified own identity, original expiry and mapped organizations. It has no subject selector or user directory. |
-| `POST /api/v2/rpc/{org}` | A bounded single-request allowlist for reads, estimates, fee data and transaction lookup through fixed OPS RPC. Own verified organization membership and the original app capture are checked; wallet sends and signing methods are excluded. |
+| `POST /api/v2/rpc/{org}` | A bounded single-request allowlist for reads, estimates, fee data and transaction lookup through fixed OPS RPC. Own verified organization membership and the original app capture are checked; wallet sends and signing methods are excluded. An OPS error reaches the browser as a fixed code and message only, without upstream text or data. |
+| `GET /health/live`, `GET /health/ready` | Liveness and readiness probes. The V1 `/health` route reports the V1 chain data source and is not served in V2. |
 
 Every authenticated data request carries the captured app activation in
 `X-OPS-App-Session`. Source/epoch, the actual encrypted token bytes, cookie hashes,
