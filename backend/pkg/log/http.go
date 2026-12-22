@@ -40,7 +40,9 @@ func RedactIdentifiers(s string) string {
 //     wherever it appears in the path; and
 //   - the two opaque segments immediately following a "/grant/" segment,
 //     regardless of their textual format (grant/address IDs are UUIDs today but
-//     are equally sensitive in any format).
+//     are equally sensitive in any format);
+//   - the address alias in /grant/{grant}/resolve/{alias}; and
+//   - the case ID in /disclosure/cases/{case}.
 //
 // Query strings are not handled here because HTTPMiddleware logs r.URL.Path
 // (path only), so no query parameters reach the log line.
@@ -48,6 +50,14 @@ func redactPath(path string) string {
 	// Mask the two segments after /grant/ first (positional redaction), then
 	// run the hex-identifier mask over what remains.
 	segs := strings.Split(path, "/")
+	for i := 0; i+1 < len(segs); i++ {
+		if segs[i+1] == "" {
+			continue
+		}
+		if segs[i] == "cases" && i > 0 && segs[i-1] == "disclosure" || segs[i] == "resolve" && i > 1 && segs[i-2] == "grant" {
+			segs[i+1] = redactedSegment
+		}
+	}
 	for i := 0; i < len(segs); i++ {
 		if segs[i] != "grant" {
 			continue

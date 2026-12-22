@@ -130,7 +130,7 @@ link rather than transporting credentials through an iframe.
 | `POST /api/auth/logout` | Empty JSON `{}` and exact activation header; conditionally revokes only this app context after known commit. It sends no auth-cookie deletion and does not revoke the OPS family. |
 | `GET /api/v2/self` | Returns the independently verified own identity, original expiry and mapped organizations. It has no subject selector or user directory. |
 | `POST /api/v2/rpc/{org}` | A bounded single-request allowlist for reads, estimates, fee data and transaction lookup through fixed OPS RPC. Own verified organization membership and the original app capture are checked; wallet sends and signing methods are excluded. An OPS error reaches the browser as a fixed code and message only, without upstream text or data. |
-| `GET /health/live`, `GET /health/ready` | Liveness and readiness probes. The V1 `/health` route reports the V1 chain data source and is not served in V2. |
+| `GET /health/live`, `GET /health/ready` | Liveness and readiness probes. They answer on the pod's own address and while every private request slot is busy, so Kubernetes probes need no Host header. The V1 `/health` route reports the V1 chain data source and is not served in V2. |
 
 Every authenticated data request carries the captured app activation in
 `X-OPS-App-Session`. Source/epoch, the actual encrypted token bytes, cookie hashes,

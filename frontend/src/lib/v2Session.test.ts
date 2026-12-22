@@ -80,6 +80,16 @@ describe('single opaque cross-document activation notice', () => {
     if (where === 'response') heldResponse.resolve(response({ private: 'A' })); else heldBody.resolve({ private: 'A' });
     await expect(pending).rejects.toThrow('App context changed'); expect(a.snapshot().identity).toBeNull(); expect(localStorage.getItem(noticeKey)).toBe(current);
   });
+  it('completes a logout while a status check of the same activation runs', async () => {
+    const pending = deferred<Response>();
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(response(first));
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch), clear = vi.fn(); session.onClear(clear);
+    await session.check();
+    const logout = session.logout(); await session.check();
+    pending.resolve(response({ logged_out: true })); await logout;
+    expect(session.snapshot().identity).toBeNull(); expect(clear).toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem(noticeKey) ?? 'null')?.activation).toBeNull();
+  });
   it('does not let held successful logout remove B notice or a newer tab intent', async () => {
     const held = deferred<unknown>(), transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce({ ok: true, status: 200, json: () => held.promise });
     const a = new AppSession('/api', () => 1000, transport as typeof fetch); await a.check(); const pending = a.logout(); await Promise.resolve();
