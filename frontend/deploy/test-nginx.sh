@@ -25,9 +25,10 @@ fails=0
 cleanup() {
   docker ps -aq --filter "name=$run_id" | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
-  docker image rm "$image" >/dev/null 2>&1 || true
+  docker image rm "$base_image" "$base_image-v2" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+base_image="$image"
 
 docker build --quiet --target runtime -t "$image" "$here" >/dev/null
 docker network create "$net" >/dev/null
@@ -164,6 +165,30 @@ expect_refused privacy-on 'not allowed in privacy mode' AGENT_ENDPOINTS=true PRI
 expect_refused privacy-on-1 'not allowed in privacy mode' AGENT_ENDPOINTS=true PRIVACY_MODE=1
 expect_refused vite-privacy-on 'not allowed in privacy mode' AGENT_ENDPOINTS=true VITE_PRIVACY_MODE=true
 expect_refused unknown 'must be true or false' AGENT_ENDPOINTS=yes
+
+# One image carries both browser entries; EXPLORER_AUTH_PROTOCOL=ops-v2 serves
+# the OPS V2 one. The runtime target has no app build, so a stand-in V2 entry
+# is layered on top of it here.
+printf 'FROM %s\nUSER root\nRUN printf "<html>v2-entry</html>" > /usr/share/nginx/ui-v2/index-v2.html && mkdir -p /usr/share/nginx/ui-v2/assets && printf "v2-asset" > /usr/share/nginx/ui-v2/assets/app-v2.js\nUSER nginx\n' "$base_image" \
+  | docker build --quiet -t "$base_image-v2" - >/dev/null
+image="$base_image-v2"
+
+echo "EXPLORER_AUTH_PROTOCOL=ops-v2:"
+port="$(start_frontend v2 EXPLORER_AUTH_PROTOCOL=ops-v2)"
+expect "$port" GET / 'text/html' 200 'v2-entry'
+expect "$port" GET /tx/0xabc 'text/html' 200 'v2-entry'
+expect "$port" GET /assets/app-v2.js '*/*' 200 'v2-asset'
+expect "$port" GET /config.js '*/*' 200 '__runtimeConfig'
+expect "$port" GET /api/stats '*/*' 200 'stub-upstream /api/stats'
+expect "$port" GET /llms.txt '*/*' 404 '!stub-upstream'
+
+echo "same image without EXPLORER_AUTH_PROTOCOL:"
+port="$(start_frontend v1-default)"
+expect "$port" GET / 'text/html' 200 '!v2-entry'
+
+echo "refused protocol configurations:"
+expect_refused unknown-protocol 'EXPLORER_AUTH_PROTOCOL must be unset or ops-v2' EXPLORER_AUTH_PROTOCOL=ops-v1
+expect_refused v2-agent-on 'not allowed in privacy mode' EXPLORER_AUTH_PROTOCOL=ops-v2 AGENT_ENDPOINTS=true
 
 if [ "$fails" != 0 ]; then
   echo "$fails check(s) failed"

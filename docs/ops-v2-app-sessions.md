@@ -96,9 +96,11 @@ capabilities. Runtime checks the exact structural catalog and effective role
 powers at startup and on every operation, including literal temp-lookalike
 schema names. Actual temporary tables remain compatible.
 
-The offline owner command is `go run ./cmd/sso-v2-admin -source FILE -sha256 SHA
+The offline owner command is `sso-v2-admin -source FILE -sha256 SHA
 -action migrate`, with the owner DSN supplied only to that process through
-`EXPLORER_SSO_OWNER_DSN`. Run `-action initialize` once on an empty deployment.
+`EXPLORER_SSO_OWNER_DSN`. The `block-explorer-api-privacy` image includes it as
+`/sso-v2-admin` (`docker run --entrypoint /sso-v2-admin ...`); from source it is
+`go run ./cmd/sso-v2-admin`. Run `-action initialize` once on an empty deployment.
 The SSO migration set is separate from the legacy verification migration set.
 The ML-DSA-65 upgrade requires migration 002, which widens encrypted token
 storage to hold a 20 KiB bearer and its encryption overhead. On an existing V2
@@ -113,7 +115,11 @@ clears every old context, even if the epoch was reused. It never reconstructs a
 token or keeps an old handle alive. An uncertain owner command must be
 investigated while traffic remains drained; runtime does not repair state.
 
-Build the browser entry with `vite build --config vite.v2.config.ts` and serve
+The `block-explorer-frontend` image carries both browser entries. Set
+`EXPLORER_AUTH_PROTOCOL=ops-v2` on the frontend container, as on the API, to
+serve the V2 entry; unset, it serves the V1 app, and any other value stops the
+container. `AGENT_ENDPOINTS=true` is refused with the V2 entry. From source,
+build the entry with `vite build --config vite.v2.config.ts` and serve
 `index-v2.html` for its document paths. Supply public `/config.js` when runtime
 API/base-path configuration is needed. The V2 entry selects the V2 provider even
 without a runtime protocol override and makes no external font request. Open it

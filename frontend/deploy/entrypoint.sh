@@ -5,7 +5,27 @@
 # SECURITY: Values are sanitized to prevent XSS. Only VITE_* prefixed
 # variables are included — never put secrets in VITE_* env vars.
 
-CONFIG_FILE="/usr/share/nginx/html/config.js"
+# One image carries both browser entries. EXPLORER_AUTH_PROTOCOL selects one
+# the same way it selects the API's protocol: unset serves the V1 app, ops-v2
+# the OPS V2 entry. Any other value stops the container.
+HTML_DIR="/usr/share/nginx/html"
+case "${EXPLORER_AUTH_PROTOCOL:-}" in
+  "")
+    echo "Browser entry: V1"
+    ;;
+  ops-v2)
+    rm -rf "${HTML_DIR:?}"/*
+    cp -R /usr/share/nginx/ui-v2/. "$HTML_DIR"/
+    mv "$HTML_DIR/index-v2.html" "$HTML_DIR/index.html"
+    echo "Browser entry: OPS V2"
+    ;;
+  *)
+    echo "EXPLORER_AUTH_PROTOCOL must be unset or ops-v2, got: ${EXPLORER_AUTH_PROTOCOL}" >&2
+    exit 1
+    ;;
+esac
+
+CONFIG_FILE="$HTML_DIR/config.js"
 
 echo "window.__runtimeConfig = {" > "$CONFIG_FILE"
 
@@ -38,8 +58,8 @@ AGENT_CONF_SRC="/etc/nginx/agent-endpoints.d"
 rm -f "$AGENT_CONF_DIR"/*.conf
 case "${AGENT_ENDPOINTS:-false}" in
   true)
-    if [ "${PRIVACY_MODE:-false}" != "false" ] || [ "${VITE_PRIVACY_MODE:-false}" = "true" ]; then
-      echo "AGENT_ENDPOINTS=true is not allowed in privacy mode (PRIVACY_MODE=${PRIVACY_MODE:-}, VITE_PRIVACY_MODE=${VITE_PRIVACY_MODE:-})" >&2
+    if [ "${PRIVACY_MODE:-false}" != "false" ] || [ "${VITE_PRIVACY_MODE:-false}" = "true" ] || [ "${EXPLORER_AUTH_PROTOCOL:-}" = "ops-v2" ]; then
+      echo "AGENT_ENDPOINTS=true is not allowed in privacy mode (PRIVACY_MODE=${PRIVACY_MODE:-}, VITE_PRIVACY_MODE=${VITE_PRIVACY_MODE:-}, EXPLORER_AUTH_PROTOCOL=${EXPLORER_AUTH_PROTOCOL:-})" >&2
       exit 1
     fi
     cp "$AGENT_CONF_SRC/agent-endpoints-on.conf" "$AGENT_CONF_DIR/agent-endpoints.conf"
