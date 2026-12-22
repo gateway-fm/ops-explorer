@@ -47,6 +47,49 @@ export function savePosition(position: NativePosition): void {
   memory = values;
   try { if (JSON.stringify(values).length <= maxBytes) sessionStorage.setItem(storageKey, JSON.stringify(values)); } catch { /* mounted state still works */ }
 }
+// Positions belong to one signed-in viewer: the owner starts with its actor,
+// profile and app activation (navigationOwner).
+function ownedBy(identity: AppIdentity, owner: string): boolean {
+  try { const v: unknown = JSON.parse(owner); return Array.isArray(v) && v[0] === identity.actor && v[1] === identity.profile && v[2] === identity.activation; }
+  catch { return false; }
+}
+// React Router keeps navigation state under history.state.usr. Earlier
+// entries cannot be rewritten; without a matching tab record they restore
+// nothing (restorePosition).
+function scrubHistory(keep: (owner: string) => boolean): void {
+  try {
+    const state: unknown = window.history.state;
+    if (!state || typeof state !== 'object') return;
+    const usr = (state as { usr?: unknown }).usr;
+    if (!usr || typeof usr !== 'object' || Array.isArray(usr) || !('nativePages' in usr)) return;
+    const { nativePages, ...rest } = usr as Record<string, unknown>;
+    const kept = nativePages && typeof nativePages === 'object' && !Array.isArray(nativePages) ? Object.fromEntries(Object.entries(nativePages).filter(([owner]) => keep(owner))) : {};
+    window.history.replaceState({ ...state, usr: Object.keys(kept).length ? { ...rest, nativePages: kept } : rest }, '');
+  } catch { /* history unavailable */ }
+}
+function keepOnly(keep: (owner: string) => boolean): void {
+  const kept = records().filter(v => keep(v.owner));
+  memory = kept;
+  try { if (kept.length) sessionStorage.setItem(storageKey, JSON.stringify(kept)); else sessionStorage.removeItem(storageKey); } catch { /* unavailable storage */ }
+  scrubHistory(keep);
+}
+// Removes every saved position: the tab records and the current history entry.
+export function clearNativeNavigation(): void {
+  memory = [];
+  try { sessionStorage.removeItem(storageKey); } catch { /* unavailable storage */ }
+  scrubHistory(() => false);
+}
+// Sign-out, an account change and an ended session remove the viewer's
+// positions. With no known viewer, every position is removed.
+export function forgetNativeNavigation(identity: AppIdentity | null): void {
+  if (!identity) clearNativeNavigation();
+  else keepOnly(owner => !ownedBy(identity, owner));
+}
+// A starting document keeps only the verified viewer's positions, so a reload
+// still restores its pages while another viewer's positions are removed.
+export function retainNativeNavigation(identity: AppIdentity): void {
+  keepOnly(owner => ownedBy(identity, owner));
+}
 export function advancePosition(position: NativePosition, cursor: string): NativePosition {
   if (!cursor || cursor.length > 8192 || /[^\x21-\x7e]/.test(cursor)) return position;
   let cursors = [...position.cursors.slice(0, position.index + 1), cursor], offset = position.offset;

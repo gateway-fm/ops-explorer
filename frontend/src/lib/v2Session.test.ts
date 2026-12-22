@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppSession, parseStatus } from './v2Session';
+import { clearNativeNavigation, firstPosition, savePosition } from './nativeNavigation';
 
 const first = { protocol: 'ops-v2', authenticated: true, did: 'ops:p1:' + 'A'.repeat(43), source_profile: 'azure', session_id: '11111111-1111-1111-1111-111111111111', expires_at: 1300 };
 const second = { ...first, did: 'ops:p1:' + 'B'.repeat(43), session_id: '22222222-2222-2222-2222-222222222222' };
@@ -166,4 +167,59 @@ it('marks the original expired identity for the signed-out presentation without 
   await session.check(); expect(session.snapshot().reason).toBeUndefined();
   now = 1300; session.expire();
   expect(session.snapshot()).toEqual({identity:null,loading:false,changed:false,error:null,reason:'expired'});
+});
+
+describe('per-viewer browser state ends with the viewer', () => {
+  const navigationKey = 'native-explorer-navigation-v1';
+  const ownerOf = (status: typeof first) => JSON.stringify([status.did, status.source_profile, status.session_id, window.location.origin, '/api', '', '/transactions', 25, '']);
+  const save = (status: typeof first) => { const p = firstPosition(ownerOf(status), Math.floor(Date.now() / 1000) + 300); savePosition(p); return p; };
+  const intent = () => JSON.stringify({ v: 1, actor: first.did, profile: first.source_profile, prior: first.session_id, returnPath: '/', expiresAt: 1200 });
+  beforeEach(() => { clearNativeNavigation(); window.history.replaceState(null, ''); });
+  it('removes saved positions, the renewal intent and history positions on logout', async () => {
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response({ logged_out: true }));
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
+    const p = save(first); sessionStorage.setItem(intentKey, intent());
+    window.history.replaceState({ usr: { nativePages: { [p.owner]: p } }, key: 'k', idx: 0 }, '');
+    await session.logout();
+    expect(sessionStorage.getItem(navigationKey)).toBeNull(); expect(sessionStorage.getItem(intentKey)).toBeNull();
+    expect(window.history.state.usr).toEqual({});
+  });
+  it('removes saved positions when another tab changes the account', async () => {
+    const session = new AppSession('/api', () => 1000, freshStatus() as typeof fetch); await session.check();
+    save(first); localStorage.setItem(noticeKey, notice(second.session_id, '44444444-4444-4444-4444-444444444444'));
+    session.notice(event(localStorage.getItem(noticeKey)));
+    expect(session.snapshot().changed).toBe(true); expect(sessionStorage.getItem(navigationKey)).toBeNull();
+  });
+  it('removes saved positions when the identity expires or OPS reports no session', async () => {
+    let now = 1000;
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response({ protocol: 'ops-v2', authenticated: false }));
+    const session = new AppSession('/api', () => now, transport as typeof fetch); await session.check();
+    save(first); now = 1300; session.expire(); expect(sessionStorage.getItem(navigationKey)).toBeNull();
+    now = 1000; await session.check(); save(first); await session.check(true); expect(sessionStorage.getItem(navigationKey)).toBeNull();
+  });
+  it('keeps only the verified viewer positions when a document starts', async () => {
+    const own = save(first); save(second);
+    const session = new AppSession('/api', () => 1000, freshStatus() as typeof fetch); await session.check();
+    expect(session.snapshot().identity?.actor).toBe(first.did);
+    expect(JSON.parse(sessionStorage.getItem(navigationKey)!)).toEqual([own]);
+  });
+  it('keeps positions and a pending renewal when the page is hidden or unmounted', async () => {
+    const session = new AppSession('/api', () => 1000, freshStatus() as typeof fetch); await session.check();
+    const own = save(first); sessionStorage.setItem(intentKey, intent());
+    session.discard(); session.suspend();
+    expect(JSON.parse(sessionStorage.getItem(navigationKey)!)).toEqual([own]); expect(sessionStorage.getItem(intentKey)).toBe(intent());
+  });
+});
+
+describe('browser allowlists match the routes the Explorer serves', () => {
+  it('allows only listing own wallets and reading open disclosure cases', async () => {
+    const transport = freshStatus();
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
+    const scope = session.captureOperation(), id = '55555555-5555-5555-5555-555555555555';
+    for (const path of ['/eth/link/challenge', '/eth/link/verify', '/eth/addresses/0x' + 'a'.repeat(40)]) await expect(scope.request(path)).rejects.toThrow('Invalid wallet endpoint');
+    await expect(scope.request('/eth/addresses', { method: 'POST', body: '{}' })).rejects.toThrow('Invalid wallet endpoint');
+    await expect(session.disclosure('/disclosure/cases', { method: 'POST', body: '{}' })).rejects.toThrow('Invalid disclosure');
+    await expect(session.disclosure('/disclosure/cases/' + id + '/revoke', { method: 'POST', body: '{}' })).rejects.toThrow('Invalid disclosure');
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
 });

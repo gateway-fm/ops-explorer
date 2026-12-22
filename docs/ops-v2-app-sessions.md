@@ -26,6 +26,9 @@ strings, masked values and opaque cursor continuation. Both `/tx/:hash` and
 `/transactions/:hash`, and `/address/:address` and `/addresses/:address`, open
 these adapted screens. Private search, menus, page results and cursors belong
 to the original app activation and are cleared on an account-context change.
+Sign-out, an account change and an ended session also remove the tab's saved
+page positions (session storage and the current history entry); a reload keeps
+only the signed-in actor's positions.
 
 Signed-out, loading, expired and account-change entry screens reuse the original
 privacy sign-in presentation. A shared-state verification failure shows an

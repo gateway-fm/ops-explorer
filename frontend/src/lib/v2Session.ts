@@ -1,4 +1,5 @@
 import { getConfig } from './runtimeConfig';
+import { forgetNativeNavigation, retainNativeNavigation } from './nativeNavigation';
 
 export const isV2 = () => import.meta.env.VITE_AUTH_PROTOCOL === 'ops-v2' || getConfig('VITE_AUTH_PROTOCOL') === 'ops-v2';
 export interface AppIdentity { actor: string; profile: string; activation: string; expires: number }
@@ -39,11 +40,13 @@ function disclosureEndpoint(endpoint: string, method: string): boolean {
   let allowed: string[] = [], maxCursor = 8192, valid = false;
   const alias = (v: string) => /^da1\.[A-Za-z0-9_-]{1,64}\.[A-Za-z0-9_-]{21}[AQgw]$/.test(v);
   if (parts[0] === 'disclosure' && parts[1] === 'cases') {
-    if (parts.length === 2) { valid = true; if (method === 'GET') allowed = ['role', 'organizationId', 'limit', 'cursor']; }
+    // The Explorer lists, opens and reads cases. Creating and revoking them
+    // are OPS actions the Explorer's read token cannot make.
+    if (parts.length === 2) { valid = method === 'GET'; allowed = ['role', 'organizationId', 'limit', 'cursor']; }
     else if (validUUID(parts[2])) {
       if (parts.length === 3) valid = method === 'GET';
       if (parts.length === 4 && parts[3] === 'audit') { valid = method === 'GET'; allowed = ['limit', 'cursor']; }
-      if (parts.length === 4 && ['read', 'revoke'].includes(parts[3])) valid = method === 'POST';
+      if (parts.length === 4 && parts[3] === 'read') valid = method === 'POST';
     }
   } else if (parts.length === 1 && parts[0] === 'viewable-addresses') { valid = method === 'GET'; allowed = ['limit', 'cursor']; }
   else if (parts[0] === 'grant' && validUUID(parts[1]) && method === 'GET') {
@@ -69,7 +72,9 @@ function disclosureEndpoint(endpoint: string, method: string): boolean {
 function readFailure(raw: string): string | null {
   try { const v: unknown = JSON.parse(raw); if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).join() !== 'error') return null; const e = (v as { error: unknown }).error; if (!e || typeof e !== 'object' || Array.isArray(e) || Object.keys(e).join() !== 'code') return null; const code = (e as { code: unknown }).code; return typeof code === 'string' && ['invalid_request', 'unauthenticated', 'denied', 'not_found', 'cursor_stale', 'history_pruned', 'too_broad', 'unavailable'].includes(code) ? code : null; } catch { return null; }
 }
-const walletEndpoint = (path: string) => /^\/eth\/(?:addresses(?:\/0x[0-9a-f]{40})?|link\/(?:challenge|verify))$/.test(path);
+// The Explorer only lists the user's own wallets. Linking and unlinking are
+// account changes made in the OPS account page.
+const walletEndpoint = (path: string, method = 'GET') => path === '/eth/addresses' && method === 'GET';
 async function boundedBody(response: Response, max: number, check: () => void): Promise<string> {
   if (!response.body || response.redirected || !/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('Content-Type') ?? '')) throw Error('Invalid private response');
   const reader = response.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true });
@@ -143,7 +148,14 @@ export class AppSession {
   subscribe = (f: () => void) => { this.listeners.add(f); return () => { this.listeners.delete(f); }; };
   onClear(f: () => void) { this.clearPrivate = f; }
   private publish(next: SessionState) { this.state = next; this.listeners.forEach(f => f()); }
-  private clear(changed = false, error: string | null = null, reason?: 'expired') {
+  // `viewer` decides the tab's per-viewer browser state (saved page positions
+  // and this context's pending renewal): sign-out, an account change and an
+  // ended session forget the cleared viewer's state; hiding or unmounting the
+  // page and a transient failure keep it for this tab's next document; a
+  // starting document keeps only its own. State of a newer context is never
+  // removed here.
+  private clear(changed = false, error: string | null = null, reason?: 'expired', viewer: 'forget' | 'keep' | AppIdentity = 'forget') {
+    const previous = this.state.identity;
     ++this.epoch; ++this.operation;
     // Capture before abort/subscription/query callbacks can start another owner.
     const owner = { epoch: this.epoch, operation: this.operation };
@@ -152,6 +164,15 @@ export class AppSession {
     // Unmount first, then clear data/cursors before a new identity is published.
     this.publish({ identity: null, loading: false, changed, error, ...(reason ? {reason} : {}) });
     this.clearPrivate();
+    if (viewer === 'forget') {
+      forgetNativeNavigation(previous);
+      if (previous) {
+        try {
+          const raw = sessionStorage.getItem(intentKey), pending: unknown = raw && raw.length <= 4096 ? JSON.parse(raw) : null;
+          if (pending && typeof pending === 'object' && (pending as { prior?: unknown }).prior === previous.activation) sessionStorage.removeItem(intentKey);
+        } catch { /* unavailable storage or another context's value */ }
+      }
+    } else if (viewer !== 'keep') retainNativeNavigation(viewer);
     return owner;
   }
   private retireScopes() { for (const scope of this.scopes) scope.abort(); this.scopes.clear(); }
@@ -167,7 +188,7 @@ export class AppSession {
       identity: Object.freeze({ ...identity! }), signal: abort.signal, check,
       request: async <T,>(endpoint: string, options: RequestInit = {}) => {
         check();
-        if (!walletEndpoint(endpoint)) throw Error('Invalid wallet endpoint');
+        if (!walletEndpoint(endpoint, (options.method ?? 'GET').toUpperCase())) throw Error('Invalid wallet endpoint');
         return this.scopedRequest<T>(endpoint, { ...options, signal: AbortSignal.any([abort.signal, ...(options.signal ? [options.signal] : [])]) }, check, 1 << 20);
       },
       self: async () => {
@@ -288,7 +309,7 @@ export class AppSession {
       // document may only switch through explicit acceptance or owned renewal.
       if (!selected || identity.activation !== selected.activation) {
         if (intent && !ownedRenewal) { this.clear(true, 'The renewed account does not match.'); return; }
-        owner = this.clear(false);
+        owner = this.clear(false, null, undefined, selected ? 'forget' : identity);
         if (!this.fence(owner, notice)) return;
       }
       if (!this.fence(owner, notice)) return;
@@ -298,7 +319,7 @@ export class AppSession {
       notice = accepted;
       if (!this.fence(owner, notice)) return;
       this.publish({ identity, loading: false, changed: false, error: null });
-    } catch { if (this.fence(owner, notice)) this.clear(false, 'Cannot verify app session. Try again.'); }
+    } catch { if (this.fence(owner, notice)) this.clear(false, 'Cannot verify app session. Try again.', undefined, 'keep'); }
   }
   async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     return this.scopedRequest<T>(endpoint, options);
@@ -414,7 +435,7 @@ export class AppSession {
     }
     this.expire();
   }
-  suspend() { if (!this.live) return; this.clear(); this.live = false; }
-  discard() { if (this.live) this.clear(); }
+  suspend() { if (!this.live) return; this.clear(false, null, undefined, 'keep'); this.live = false; }
+  discard() { if (this.live) this.clear(false, null, undefined, 'keep'); }
 }
 export const appSession = new AppSession();
