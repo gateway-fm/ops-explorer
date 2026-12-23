@@ -116,16 +116,21 @@ describe('E7 route-owned metadata sharing',()=>{
 });
 
 describe('E3 disclosed transactions stay in case authority',()=>{
+ // One clock reading per test: fixtures built at different moments could fall
+ // on both sides of a second boundary, and the page then rightly refuses data
+ // that outlives its case.
+ let fixtureTime=0;
+ beforeEach(()=>{fixtureTime=Math.floor(Date.now()/1000);});
  const id='11111111-1111-4111-8111-111111111111',alias='da1.test.'+'A'.repeat(21)+'Q';
- function record(level='full'):DisclosureCase{const now=Math.floor(Date.now()/1000);return{caseId:id,ruleId:'transactions',recipientActorId:mock.state.identity.actor,creatorActorId:mock.state.identity.actor,dataOrganizationId:id,scope:{targetActors:[mock.state.identity.actor],resources:['transactions'],addresses:{mode:'all-target-addresses',values:[]},dataTime:{start:now-100,end:now},level:level as DisclosureCase['scope']['level']},caseReference:'Case fixture',purpose:'Review',legalBasis:'Mandate',status:'open',version:1,createdAt:now-1,expiresAt:now+900};}
- function listTx():DataTransaction{return{transactionHash:hash,addressId:alias,blockNumber:'9007199254740993',transactionIndex:1,blockTime:Math.floor(Date.now()/1000)-1,from:address,to:other,value:'100000000000000001',gasUsed:'21000',status:1,direction:'outgoing'};}
+ function record(level='full'):DisclosureCase{const now=fixtureTime;return{caseId:id,ruleId:'transactions',recipientActorId:mock.state.identity.actor,creatorActorId:mock.state.identity.actor,dataOrganizationId:id,scope:{targetActors:[mock.state.identity.actor],resources:['transactions'],addresses:{mode:'all-target-addresses',values:[]},dataTime:{start:now-100,end:now},level:level as DisclosureCase['scope']['level']},caseReference:'Case fixture',purpose:'Review',legalBasis:'Mandate',status:'open',version:1,createdAt:now-1,expiresAt:now+900};}
+ function listTx():DataTransaction{return{transactionHash:hash,addressId:alias,blockNumber:'9007199254740993',transactionIndex:1,blockTime:fixtureTime-1,from:address,to:other,value:'100000000000000001',gasUsed:'21000',status:1,direction:'outgoing'};}
  function tx():DataTransaction{return{...listTx(),gasPrice:'1500000001',gasLimit:'30000',nonce:'0',type:2,input:'0xdeadbeef'};}
- function envelope(){return{v:1,readId:id,caseId:id,resource:'transactions',view:'detail',level:'full',effectiveUntil:record().expiresAt,coverage:{status:'RETAINED_AT_READ',sourceBasisDigest:'sha256:'+'a'.repeat(64),preparedAt:Math.floor(Date.now()/1000)},result:{item:tx()}};}
+ function envelope(){return{v:1,readId:id,caseId:id,resource:'transactions',view:'detail',level:'full',effectiveUntil:record().expiresAt,coverage:{status:'RETAINED_AT_READ',sourceBasisDigest:'sha256:'+'a'.repeat(64),preparedAt:fixtureTime},result:{item:tx()}};}
  function detail(){return mount(<Routes><Route path="/disclosures/cases/:caseId/addresses/:addressId/transactions/:hash" element={<DisclosureTransactionV2/>}/></Routes>,`/disclosures/cases/${id}/addresses/${alias}/transactions/${hash}`);}
  it.each(['redacted','pseudonymous','full'])('presents actual Go-shaped %s list fields through the routed case view',async(level)=>{
   // TransactionDTO list projection: detail-only gas price, nonce and calldata
   // are absent at every list level; both parties follow the selected display.
-  const common={blockNumber:'9007199254740993',transactionIndex:1,blockTime:Math.floor(Date.now()/1000)-1,gasUsed:'21000',status:1,direction:'outgoing'};
+  const common={blockNumber:'9007199254740993',transactionIndex:1,blockTime:fixtureTime-1,gasUsed:'21000',status:1,direction:'outgoing'};
   const transaction=level==='full'?{...common,from:address,to:other,transactionHash:hash,addressId:alias,value:'100000000000000001'}:level==='pseudonymous'?{...common,from:'Address-'+'A'.repeat(26),to:'Address-'+'B'.repeat(26)}:{...common,from:'[PRIVATE]',to:'[PRIVATE]'};
   const wire={...envelope(),view:'list',level,result:{items:[transaction],nextCursor:null}};
   const canaries=[address,other,hash,'0xdeadbeef','98765432109876543210'];
@@ -145,7 +150,7 @@ describe('E3 disclosed transactions stay in case authority',()=>{
   expect([...document.querySelectorAll('a')].every(link=>link.getAttribute('href')?.startsWith('/disclosures'))).toBe(true);expect(mock.read).not.toHaveBeenCalled();
  });
  it.each(['from','to','input','nonce'])('rejects an invalid non-Full %s field through the routed list before it reaches DOM or copy controls',async(field)=>{
-  const safe={blockNumber:'7',transactionIndex:1,blockTime:Math.floor(Date.now()/1000)-1,gasUsed:'21000',status:1,direction:'outgoing',from:'Address-'+'A'.repeat(26),to:'Address-'+'B'.repeat(26)};
+  const safe={blockNumber:'7',transactionIndex:1,blockTime:fixtureTime-1,gasUsed:'21000',status:1,direction:'outgoing',from:'Address-'+'A'.repeat(26),to:'Address-'+'B'.repeat(26)};
   const canary=field==='from'?address:field==='to'?other:field==='input'?'0xdeadbeef':'98765432109876543210';
   const raw={...envelope(),view:'list',level:'pseudonymous',result:{items:[{...safe,[field]:canary}],nextCursor:null}};
   mock.disclosure.mockImplementation(async(path:string,options?:RequestInit)=>path.includes('/audit')?{items:[],nextCursor:''}:options?.method==='POST'?raw:record('pseudonymous'));
