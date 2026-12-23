@@ -133,10 +133,15 @@ function appHome(): string {
   return getConfig('VITE_BASE_PATH') || '/';
 }
 
+function atHome(): boolean {
+  return window.location.pathname + window.location.search + window.location.hash === appHome();
+}
+
+// Sign-out leaves the private page in this document; no identity is published
+// after it. An account change instead loads home as a new document (check).
 function leavePrivateRoute(): boolean {
   const home = appHome();
-  const url = window.location.pathname + window.location.search + window.location.hash;
-  if (url === home) return true;
+  if (atHome()) return true;
   if (!localReturn(home)) return false;
   try {
     const previous = window.history.state;
@@ -163,9 +168,10 @@ export class AppSession {
   private base: string;
   private now: () => number;
   private transport: typeof fetch;
+  private navigate: (path: string) => void;
   private renewalAttempted: string | null = null;
   private observedNotice: string | null | undefined;
-  constructor(base = getConfig('VITE_API_URL', '/api'), now = () => Math.floor(Date.now() / 1000), transport: typeof fetch = globalThis.fetch.bind(globalThis)) { this.base = base; this.now = now; this.transport = transport; }
+  constructor(base = getConfig('VITE_API_URL', '/api'), now = () => Math.floor(Date.now() / 1000), transport: typeof fetch = globalThis.fetch.bind(globalThis), navigate = (path: string) => window.location.replace(path)) { this.base = base; this.now = now; this.transport = transport; this.navigate = navigate; }
   snapshot = () => this.state;
   subscribe = (f: () => void) => { this.listeners.add(f); return () => { this.listeners.delete(f); }; };
   onClear(f: () => void) { this.clearPrivate = f; }
@@ -332,14 +338,18 @@ export class AppSession {
       if (!explicit && selected && identity.activation !== selected.activation || !explicit && this.state.changed && !ownedRenewal) { this.clear(true); return; }
       // A fresh document bootstraps its own verified cookie context. A running
       // document may only switch through explicit acceptance or owned renewal.
+      let loadHome = false;
       if (!selected || identity.activation !== selected.activation) {
         const replacingViewer = !ownedRenewal && (this.state.changed || selected !== null);
         if (intent && !ownedRenewal) { this.clear(true, 'The renewed account does not match.'); return; }
         owner = { ...this.clear(false, null, undefined, selected ? 'forget' : identity), status: owner.status };
         if (!this.fence(owner, notice)) return;
-        if (replacingViewer && !leavePrivateRoute()) {
-          this.clear(true, 'Unable to clear the previous page. Open Explorer again to continue.');
-          return;
+        if (replacingViewer && !atHome()) {
+          if (!localReturn(appHome())) {
+            this.clear(true, 'Unable to clear the previous page. Open Explorer again to continue.');
+            return;
+          }
+          loadHome = true;
         }
       }
       if (!this.fence(owner, notice)) return;
@@ -348,6 +358,16 @@ export class AppSession {
       const accepted = this.writeNotice(owner, notice, identity.activation); if (!accepted) return;
       notice = accepted;
       if (!this.fence(owner, notice)) return;
+      if (loadHome) {
+        // A different account starts on the home page in a new document. The
+        // router applies a history change as a transition, after a session
+        // change, so publishing the account here would first render the
+        // previous page under it. This document makes no further requests.
+        this.publish({ identity: null, loading: true, changed: false, error: null });
+        this.navigate(appHome());
+        this.live = false;
+        return;
+      }
       this.publish({ identity, loading: false, changed: false, error: null });
     } catch { if (this.fence(owner, notice)) this.clear(this.state.changed || !!selected, 'Cannot verify app session. Try again.', undefined, 'keep'); }
   }

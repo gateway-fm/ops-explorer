@@ -53,6 +53,34 @@ describe('one original app activation owns private requests', () => {
     await session.check(true);
     expect(session.snapshot().identity?.actor).toBe(second.did);
   });
+  it('starts an accepted different account on the home page in a new document', async () => {
+    window.history.replaceState(null, '', '/transactions/0xabc');
+    try {
+      const navigate = vi.fn();
+      const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response({}, 409)).mockResolvedValueOnce(response(second));
+      const session = new AppSession('/api', () => 1000, transport as typeof fetch, navigate);
+      await session.check(); await session.check();
+      expect(session.snapshot().changed).toBe(true);
+      const published: (string | undefined)[] = [];
+      session.subscribe(() => { published.push(session.snapshot().identity?.actor); });
+      await session.check(true);
+      expect(published).not.toContain(second.did);
+      expect(session.snapshot()).toMatchObject({ identity: null, loading: true, error: null });
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/');
+      expect(JSON.parse(localStorage.getItem(noticeKey)!).activation).toBe(second.session_id);
+      await session.check(true);
+      await expect(session.request('/blocks')).rejects.toThrow('Sign in required');
+      expect(transport).toHaveBeenCalledTimes(3);
+    } finally { window.history.replaceState(null, '', '/'); }
+  });
+  it('publishes an accepted different account directly on the home page', async () => {
+    const navigate = vi.fn();
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response({}, 409)).mockResolvedValueOnce(response(second));
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch, navigate);
+    await session.check(); await session.check(); await session.check(true);
+    expect(session.snapshot().identity?.actor).toBe(second.did);
+    expect(navigate).not.toHaveBeenCalled();
+  });
   it('keeps sign-out in control while a passive check runs', async () => {
     const pending = deferred<Response>();
     const transport = vi.fn().mockResolvedValueOnce(response(first)).mockReturnValueOnce(pending.promise);

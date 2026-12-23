@@ -122,7 +122,7 @@ func returnPath(raw string) bool {
 		}
 	}
 	u, e := url.Parse(raw)
-	if e != nil || u.IsAbs() || u.Host != "" || u.User != nil || u.Fragment != "" || u.RawFragment != "" || u.Opaque != "" || u.String() != raw || path.Clean(u.Path) != u.Path || strings.HasPrefix(u.Path, "//") || strings.Contains(u.Path, "\\") {
+	if e != nil || u.IsAbs() || u.Host != "" || u.User != nil || u.Fragment != "" || u.RawFragment != "" || u.Opaque != "" || u.String() != raw || !cleanPath(u.Path) || strings.HasPrefix(u.Path, "//") || strings.Contains(u.Path, "\\") {
 		return false
 	}
 	// Encoded controls and network-path aliases cannot become a later redirect.
@@ -133,6 +133,15 @@ func returnPath(raw string) bool {
 	}
 	return true
 }
+
+// cleanPath accepts a path without empty, "." or ".." segments. One trailing
+// slash is kept, so an app served under a base path such as "/explorer/" can
+// return to its own home page.
+func cleanPath(p string) bool {
+	clean := path.Clean(p)
+	return p == clean || clean != "/" && p == clean+"/"
+}
+
 func equalToken(a, b string) bool {
 	return len(a) == len(b) && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
