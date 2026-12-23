@@ -67,6 +67,10 @@ type policyWriter struct {
 	http.ResponseWriter
 	origin string
 	sent   bool
+	// unreadBody marks an HTTP/1 request whose declared body the ingress has
+	// not read. A response written then closes the connection and ends its
+	// reads, so the server waits for no body bytes a client may never send.
+	unreadBody bool
 }
 
 func (w *policyWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -80,6 +84,9 @@ func (w *policyWriter) policy() {
 		h.Set("Access-Control-Allow-Origin", w.origin)
 		h.Set("Access-Control-Allow-Credentials", "true")
 	}
+	if w.unreadBody {
+		h.Set("Connection", "close")
+	}
 }
 func (w *policyWriter) WriteHeader(status int) {
 	if w.sent {
@@ -90,6 +97,9 @@ func (w *policyWriter) WriteHeader(status int) {
 	}
 	w.policy()
 	w.sent = true
+	if w.unreadBody {
+		_ = http.NewResponseController(w.ResponseWriter).SetReadDeadline(time.Now())
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 func (w *policyWriter) Write(b []byte) (int, error) {
@@ -110,7 +120,7 @@ func (w *policyWriter) Flush() { _ = w.FlushError() }
 // mounted route table, not an arbitrary path prefix, for credentialed preflight.
 func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string) bool) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-		w := &policyWriter{ResponseWriter: out}
+		w := &policyWriter{ResponseWriter: out, unreadBody: r.ProtoMajor == 1 && (r.ContentLength != 0 || len(r.TransferEncoding) != 0)}
 		cachePolicy(w.Header())
 		origins := r.Header.Values("Origin")
 		if r.Host != s.source.host || len(origins) > 1 || len(r.URL.RawQuery) > 8192 || len(r.URL.Path) > 2048 || strings.ContainsAny(r.URL.Path, "\\\x00\r\n") || r.URL.RawPath != "" {
@@ -192,6 +202,7 @@ func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string)
 			if !s.bufferRequest(w, r) {
 				return
 			}
+			w.unreadBody = false
 		}
 		select {
 		case s.slots <- struct{}{}:
