@@ -250,7 +250,7 @@ func (s *Server) handleV2Read(w http.ResponseWriter, r *http.Request, route v2Re
 		writeError(w, status, code)
 		return
 	}
-	response, e := s.v2Reads.client.Do(upstream)
+	response, e := s.v2Reads.do(upstream)
 	if e != nil {
 		v2ReadError(w, 503, "unavailable")
 		return

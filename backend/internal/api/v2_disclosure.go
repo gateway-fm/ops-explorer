@@ -240,7 +240,7 @@ func (s *Server) handleV2Disclosure(w http.ResponseWriter, request *http.Request
 		writeError(w, status, message)
 		return
 	}
-	response, err := s.v2Reads.client.Do(upstream)
+	response, err := s.v2Reads.do(upstream)
 	if err != nil {
 		writeError(w, 503, "disclosure service unavailable")
 		return

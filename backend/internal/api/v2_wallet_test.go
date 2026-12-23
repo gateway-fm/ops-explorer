@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,6 +37,20 @@ type walletAppFixture struct {
 	token      string
 	effects    atomic.Int64
 	onWallet   func(http.ResponseWriter, *http.Request)
+	// Browser requests come from remote and carry incoming as their own
+	// X-Forwarded-For. OPS must receive exactly forwarded on every request.
+	mu        sync.Mutex
+	remote    string
+	incoming  string
+	forwarded []string
+}
+
+// forwardClients sets the browser peer and header for later requests and the
+// X-Forwarded-For OPS must then receive.
+func (f *walletAppFixture) forwardClients(remote, incoming string, want ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.remote, f.incoming, f.forwarded = remote, incoming, want
 }
 
 type walletRoundTrip func(*http.Request) (*http.Response, error)
@@ -55,6 +70,8 @@ func newWalletAppFixture(t *testing.T) *walletAppFixture {
 		t.Fatal(err)
 	}
 	f := &walletAppFixture{}
+	// A direct client's own header is never read; OPS receives its address.
+	f.forwardClients("192.0.2.1:1234", "198.51.100.66", "192.0.2.1")
 	public, key, e := mldsa65.GenerateKey(rand.Reader)
 	if e != nil {
 		t.Fatal(e)
@@ -67,6 +84,12 @@ func newWalletAppFixture(t *testing.T) *walletAppFixture {
 	}
 	ops := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		f.mu.Lock()
+		want := f.forwarded
+		f.mu.Unlock()
+		if got := r.Header.Values("X-Forwarded-For"); !slices.Equal(got, want) {
+			t.Errorf("OPS %s received X-Forwarded-For %q, want %q", r.URL.Path, got, want)
+		}
 		if r.URL.Path == "/api/v2/sso/token" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": f.token, "token_type": "Bearer", "expires_in": 300})
 			return
@@ -165,6 +188,12 @@ func newWalletAppFixture(t *testing.T) *walletAppFixture {
 }
 func (f *walletAppFixture) request(method, path string, body io.Reader) *http.Request {
 	r := httptest.NewRequest(method, "https://app.test"+path, body)
+	f.mu.Lock()
+	r.RemoteAddr = f.remote
+	if f.incoming != "" {
+		r.Header.Set("X-Forwarded-For", f.incoming)
+	}
+	f.mu.Unlock()
 	if method != "GET" {
 		r.Header.Set("Origin", "https://app.test")
 		r.Header.Set("Content-Type", "application/json")

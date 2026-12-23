@@ -245,6 +245,10 @@ func (rl *Limiter) Take(key string) Decision {
 // TakeRequest counts a request against its configured client address.
 func (rl *Limiter) TakeRequest(r *http.Request) Decision { return rl.Take(rl.clientIP(r)) }
 
+// ClientKey is the key TakeRequest would charge for r: the client address as
+// configured (see clientIP). It is the TCP peer text when that is not an IP.
+func (rl *Limiter) ClientKey(r *http.Request) string { return rl.clientIP(r) }
+
 // clientIP is the rate-limit key.
 //
 // With trusted proxies configured, see clientIPFromTrustedProxies.

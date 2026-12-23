@@ -24,4 +24,11 @@ func NewV2ReadClient(session *authv2.Service) *V2ReadClient {
 }
 func (*V2ReadClient) CallerScoped() {}
 
+// do sends a request to OPS. Every call states the browser client this API
+// resolved, so OPS limits requests per browser client (authv2.ForwardClient).
+func (c *V2ReadClient) do(r *http.Request) (*http.Response, error) {
+	authv2.ForwardClient(r)
+	return c.client.Do(r)
+}
+
 var _ CallerScopedProvider = (*V2ReadClient)(nil)

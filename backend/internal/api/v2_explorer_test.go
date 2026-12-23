@@ -121,3 +121,31 @@ func TestV2ReadActualSessionLosslessWireAndChangedCapture(t *testing.T) {
 		t.Fatal("old private data escaped final capture gate", out.Code)
 	}
 }
+
+// OPS limits requests per client. Every call to OPS states, as the only
+// X-Forwarded-For value, the client this API resolved for the browser
+// request; a header the browser sent is never passed on or appended to.
+func TestV2ForwardsOnlyTheResolvedClientToOPS(t *testing.T) {
+	f := newWalletAppFixture(t)
+	// The fixture's transport checks the wallet's deadline; these routes have
+	// their own. Forwarding is set before the transport.
+	f.server.v2Reads.client.Transport = http.DefaultTransport
+	for _, c := range []struct {
+		name, remote, incoming string
+		want                   []string
+	}{
+		{"direct client with its own header", "192.0.2.1:1234", "198.51.100.66", []string{"192.0.2.1"}},
+		{"behind the frontend proxy", "10.0.0.2:1234", "198.51.100.9, 203.0.113.7", []string{"203.0.113.7"}},
+		{"behind the frontend proxy, IPv4-mapped entry", "10.0.0.2:1234", "::ffff:203.0.113.8", []string{"203.0.113.8"}},
+		{"unresolved peer", "pipe", "198.51.100.9", nil},
+	} {
+		f.forwardClients(c.remote, c.incoming, c.want...)
+		for _, path := range []string{"/api/v2/explorer/transactions?limit=25", "/api/eth/addresses", "/api/v2/self"} {
+			before := f.effects.Load()
+			f.call("GET", path, "")
+			if f.effects.Load() != before+1 {
+				t.Errorf("%s: %s did not reach OPS", c.name, path)
+			}
+		}
+	}
+}

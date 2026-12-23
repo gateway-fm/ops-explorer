@@ -18,6 +18,15 @@ the proxy addresses (comma-separated IPs or CIDRs) when they are public or there
 is more than one, or `RATE_LIMIT_TRUSTED_HOPS=0` when clients reach the API
 directly. An invalid value stops startup. `/health/live` and `/health/ready`
 are never limited; readiness answers 503 only while the API shuts down.
+
+OPS limits requests per client as well. Every call the Explorer API makes to
+OPS sends that client address as its only `X-Forwarded-For` value; a header the
+browser sent is never passed on, and a client the API could not resolve gets no
+header. List the Explorer API's address in the OPS server's
+`ingress.trustedProxies` so OPS reads it and limits each browser client
+separately. Otherwise OPS keys every Explorer user on the Explorer API's
+address, and they share one budget.
+
 In privacy
 deployments set `AGENT_ENDPOINTS=false` and keep the raw public API and Indexer
 off the Explorer network. Configure outer proxies to omit browser paths,

@@ -9,7 +9,7 @@ const required = ['TestTLSCallbackOriginalTokenAndOneUse', 'TestPrivateFirstByte
   'TestDurableCallbackCommitWithheldNeverEmitsOrReplays', 'TestV2ReadActualSessionLosslessWireAndChangedCapture',
   'TestV2DisclosureActualSessionCheckedWireAndChangedCapture', 'TestV2WalletCaptureChangesBeforeAndAfterForward',
   'TestV2ServesOnlyItsOwnProbes', 'TestV2ProbesAnswerOnThePodAddress', 'TestV2ProbesSkipIngressLimits',
-  'TestNativeIngressRefusesReadBodiesBeforeAdmission']
+  'TestNativeIngressRefusesReadBodiesBeforeAdmission', 'TestV2ForwardsOnlyTheResolvedClientToOPS']
 const selected = process.argv[2] === 'prepare' ? ['TestPrepareOwnedV2Database'] : required
 if (process.argv.length > 3 || process.argv[2] && process.argv[2] !== 'prepare') throw new Error('Usage: node scripts/test-native-v2.mjs [prepare]')
 const child = spawn(process.env.GO ?? 'go', ['test', '-json', '-p', '1', '-tags', 'privacy', '-count=1', '-timeout', '5m',

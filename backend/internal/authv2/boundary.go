@@ -8,9 +8,34 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 )
+
+type clientKey struct{}
+
+// withClient records the browser client the ingress resolved, when it is an
+// IP address.
+func withClient(ctx context.Context, key string) context.Context {
+	a, e := netip.ParseAddr(key)
+	if e != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, clientKey{}, a.Unmap().WithZone("").String())
+}
+
+// ForwardClient sets the X-Forwarded-For of a request to OPS to exactly one
+// address: the browser client the ingress resolved for the request whose
+// context out carries. A header the browser sent is never passed on or
+// appended to; without a resolved client, out has no X-Forwarded-For. OPS
+// lists this API as a trusted proxy to limit requests per browser client.
+func ForwardClient(out *http.Request) {
+	out.Header.Del("X-Forwarded-For")
+	if client, ok := out.Context().Value(clientKey{}).(string); ok {
+		out.Header.Set("X-Forwarded-For", client)
+	}
+}
 
 func mergeVary(h http.Header, names ...string) {
 	seen := map[string]bool{}
@@ -103,8 +128,10 @@ func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string)
 			fail(w, ErrUnavailable)
 			return
 		}
+		client := ""
 		if s.ingress != nil {
-			if decision := s.ingress.TakeRequest(r); !decision.Allowed() {
+			client = s.ingress.ClientKey(r)
+			if decision := s.ingress.Take(client); !decision.Allowed() {
 				decision.Reject(w)
 				return
 			}
@@ -173,7 +200,7 @@ func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string)
 			fail(w, ErrUnavailable)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(withClient(r.Context(), client), 30*time.Second)
 		defer cancel()
 		deadline, _ := ctx.Deadline()
 		rc := http.NewResponseController(w)
