@@ -15,6 +15,17 @@ import { AddressTransactionsTable } from './AddressPresentation';
 import { StateMessage } from './StateMessage';
 import { Loader2 } from 'lucide-react';
 
+// Several lists on one page can record a position in the same commit, each
+// from the same captured history entry. Each later write for that entry starts
+// from the references already written for it, so no list's reference is
+// dropped. Other history entries keep their own references.
+let lastReferences: {key: string; pages: string[]} | undefined;
+function historyReferences(key: string, captured: unknown, next: NativePosition): string[] {
+  const pages = boundedHistoryPositions(lastReferences?.key === key ? lastReferences.pages : captured, next);
+  lastReferences = {key, pages};
+  return pages;
+}
+
 // eslint-disable-next-line react-refresh/only-export-components -- shared helper kept next to the component that uses it
 export function useNativePage<T>(path: string | null, decode: (raw: unknown) => Page<T>, limit = 25, filters = '', enabled = true) {
   const identity = useSyncExternalStore(appSession.subscribe, appSession.snapshot).identity;
@@ -29,7 +40,7 @@ export function useNativePage<T>(path: string | null, decode: (raw: unknown) => 
   const persist = (next: NativePosition) => {
     savePosition(next); setPosition({key: location.key, value: next});
     const state = location.state && typeof location.state === 'object' ? location.state : {};
-    void navigate({pathname: location.pathname, search: location.search, hash: location.hash}, {replace: true, state: {...state, nativePages: boundedHistoryPositions(state.nativePages,next)}});
+    void navigate({pathname: location.pathname, search: location.search, hash: location.hash}, {replace: true, state: {...state, nativePages: historyReferences(location.key, state.nativePages, next)}});
   };
   useEffect(() => {
     if (!enabled || !current) return;
