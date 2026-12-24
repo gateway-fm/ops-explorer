@@ -1,5 +1,6 @@
 import { getConfig } from './runtimeConfig';
 import { forgetNativeNavigation, retainNativeNavigation } from './nativeNavigation';
+import { readBoundedBody } from './responseBody';
 
 export const isV2 = () => import.meta.env.VITE_AUTH_PROTOCOL === 'ops-v2' || getConfig('VITE_AUTH_PROTOCOL') === 'ops-v2';
 export interface AppIdentity { actor: string; profile: string; activation: string; expires: number }
@@ -75,19 +76,11 @@ function readFailure(raw: string): string | null {
 // The Explorer only lists the user's own wallets. Linking and unlinking are
 // account changes made in the OPS account page.
 const walletEndpoint = (path: string, method = 'GET') => path === '/eth/addresses' && method === 'GET';
-async function boundedBody(response: Response, max: number, check: () => void): Promise<string> {
-  if (!response.body || response.redirected || !/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('Content-Type') ?? '')) throw Error('Invalid private response');
-  const reader = response.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true });
-  let raw = '', size = 0;
-  try {
-    for (;;) {
-      const next = await reader.read(); check();
-      if (next.done) break;
-      size += next.value.byteLength; if (size > max) throw Error('Private response is too large');
-      raw += decoder.decode(next.value, { stream: true });
-    }
-    raw += decoder.decode(); check(); return raw;
-  } finally { void reader.cancel().catch(() => {}); reader.releaseLock(); }
+// stop must abort the request: on any failure the browser stops downloading
+// the copy it drains (readBoundedBody).
+async function boundedBody(response: Response, max: number, check: () => void, stop: () => void): Promise<string> {
+  if (!response.body || response.redirected || !/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('Content-Type') ?? '')) { stop(); throw Error('Invalid private response'); }
+  return readBoundedBody(response, max, stop, check, () => Error('Private response is too large'));
 }
 interface Status { protocol: 'ops-v2'; authenticated: boolean; did?: string; source_profile?: string; session_id?: string; expires_at?: number }
 interface Intent { v: 1; actor: string; profile: string; prior: string; returnPath: string; expiresAt: number }
@@ -120,13 +113,36 @@ export function parseStatus(value: unknown, now: number): AppIdentity | null {
     if (!exactKeys(v, ['protocol', 'authenticated'])) throw Error('Invalid app status');
     return null;
   }
-  if (!exactKeys(v, ['protocol', 'authenticated', 'did', 'source_profile', 'session_id', 'expires_at']) || typeof v.did !== 'string' || !actor.test(v.did) || typeof v.source_profile !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(v.source_profile) || typeof v.session_id !== 'string' || !uuid.test(v.session_id) || v.session_id === '00000000-0000-0000-0000-000000000000' || !Number.isSafeInteger(v.expires_at) || v.expires_at! <= now || v.expires_at! > now + 330) throw Error('Invalid app status');
+  if (!exactKeys(v, ['protocol', 'authenticated', 'did', 'source_profile', 'session_id', 'expires_at']) || typeof v.did !== 'string' || !actor.test(v.did) || typeof v.source_profile !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(v.source_profile) || typeof v.session_id !== 'string' || !uuid.test(v.session_id) || v.session_id === '00000000-0000-0000-0000-000000000000' || !Number.isSafeInteger(v.expires_at) || v.expires_at! <= now || v.expires_at! > now + 600) throw Error('Invalid app status');
   return { actor: v.did, profile: v.source_profile, activation: v.session_id, expires: v.expires_at! };
 }
 export function localReturn(raw: string): boolean {
   // eslint-disable-next-line no-control-regex -- rejects control characters in untrusted input
   if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\') || new TextEncoder().encode(raw).length > 1024 || /[\u0000-\u001f\u007f]/.test(raw)) return false;
   try { const u = new URL(raw, window.location.origin); return u.origin === window.location.origin && !u.hash && u.pathname === raw.split('?')[0]; } catch { return false; }
+}
+
+function appHome(): string {
+  return getConfig('VITE_BASE_PATH') || '/';
+}
+
+function atHome(): boolean {
+  return window.location.pathname + window.location.search + window.location.hash === appHome();
+}
+
+// Sign-out leaves the private page in this document; no identity is published
+// after it. An account change instead loads home as a new document (check).
+function leavePrivateRoute(): boolean {
+  const home = appHome();
+  if (atHome()) return true;
+  if (!localReturn(home)) return false;
+  try {
+    const previous = window.history.state;
+    const state = { key: previous?.key, idx: previous?.idx, usr: null };
+    window.history.replaceState(state, '', home);
+    window.dispatchEvent(new PopStateEvent('popstate', { state }));
+    return true;
+  } catch { return false; }
 }
 
 // The single tab context owns every private request. These are opaque app
@@ -137,6 +153,7 @@ export class AppSession {
   private operation = 0;
   private status = 0;
   private live = true;
+  private loggingOut: Owner | null = null;
   private listeners = new Set<() => void>();
   private requests = new Set<AbortController>();
   private scopes = new Set<AbortController>();
@@ -144,9 +161,10 @@ export class AppSession {
   private base: string;
   private now: () => number;
   private transport: typeof fetch;
+  private navigate: (path: string) => void;
   private renewalAttempted: string | null = null;
   private observedNotice: string | null | undefined;
-  constructor(base = getConfig('VITE_API_URL', '/api'), now = () => Math.floor(Date.now() / 1000), transport: typeof fetch = globalThis.fetch.bind(globalThis)) { this.base = base; this.now = now; this.transport = transport; }
+  constructor(base = getConfig('VITE_API_URL', '/api'), now = () => Math.floor(Date.now() / 1000), transport: typeof fetch = globalThis.fetch.bind(globalThis), navigate = (path: string) => window.location.replace(path)) { this.base = base; this.now = now; this.transport = transport; this.navigate = navigate; }
   snapshot = () => this.state;
   subscribe = (f: () => void) => { this.listeners.add(f); return () => { this.listeners.delete(f); }; };
   onClear(f: () => void) { this.clearPrivate = f; }
@@ -157,15 +175,16 @@ export class AppSession {
   // page and a transient failure keep it for this tab's next document; a
   // starting document keeps only its own. State of a newer context is never
   // removed here.
-  private clear(changed = false, error: string | null = null, reason?: 'expired', viewer: 'forget' | 'keep' | AppIdentity = 'forget') {
+  private clear(changed = this.state.changed, error: string | null = null, reason?: 'expired', viewer: 'forget' | 'keep' | AppIdentity = 'forget', logout = false) {
     const previous = this.state.identity;
     ++this.epoch; ++this.operation;
     // Capture before abort/subscription/query callbacks can start another owner.
     const owner = { epoch: this.epoch, operation: this.operation };
+    if (logout) this.loggingOut = owner;
     for (const request of this.requests) request.abort(); this.requests.clear();
     this.retireScopes();
     // Unmount first, then clear data/cursors before a new identity is published.
-    this.publish({ identity: null, loading: false, changed, error, ...(reason ? {reason} : {}) });
+    this.publish({ identity: null, loading: logout, changed, error, ...(reason ? {reason} : {}) });
     this.clearPrivate();
     if (viewer === 'forget') {
       forgetNativeNavigation(previous);
@@ -289,7 +308,7 @@ export class AppSession {
     try { const raw = sessionStorage.getItem(intentKey); if (!raw || raw.length > 4096) return null; const v = JSON.parse(raw) as Intent; if (!v || typeof v !== 'object' || !exactKeys(v, ['v', 'actor', 'profile', 'prior', 'returnPath', 'expiresAt']) || v.v !== 1 || !actor.test(v.actor) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(v.profile) || !uuid.test(v.prior) || !localReturn(v.returnPath) || !Number.isSafeInteger(v.expiresAt) || v.expiresAt <= this.now() || v.expiresAt > this.now() + 300) return null; return v; } catch { return null; }
   }
   async check(explicit = false) {
-    if (!this.live) return;
+    if (!this.live || this.loggingOut?.epoch === this.epoch) return;
     let notice = this.captureNotice(); if (!notice) return;
     // A check started before a sign-in or sign-out loses to it; one started
     // during it neither discards its result nor publishes after it clears.
@@ -306,16 +325,27 @@ export class AppSession {
       const value: unknown = await res.json();
       if (!this.fence(owner, notice)) return;
       const identity = parseStatus(value, this.now());
-      if (!identity) { this.clear(false); return; }
+      if (!identity) { this.clear(); return; }
       const intent = this.intent();
       const ownedRenewal = !!intent && identity.actor === intent.actor && identity.profile === intent.profile;
       if (!explicit && selected && identity.activation !== selected.activation || !explicit && this.state.changed && !ownedRenewal) { this.clear(true); return; }
       // A fresh document bootstraps its own verified cookie context. A running
       // document may only switch through explicit acceptance or owned renewal.
+      let loadHome = false;
       if (!selected || identity.activation !== selected.activation) {
+        const replacingViewer = !ownedRenewal && (this.state.changed || selected !== null);
         if (intent && !ownedRenewal) { this.clear(true, 'The renewed account does not match.'); return; }
-        owner = { ...this.clear(false, null, undefined, selected ? 'forget' : identity), status: owner.status };
+        // A different account stays a pending change until it is published
+        // here or home loads, so a failure before then keeps it off this page.
+        owner = { ...this.clear(replacingViewer, null, undefined, selected ? 'forget' : identity), status: owner.status };
         if (!this.fence(owner, notice)) return;
+        if (replacingViewer && !atHome()) {
+          if (!localReturn(appHome())) {
+            this.clear(true, 'Unable to clear the previous page. Open Explorer again to continue.');
+            return;
+          }
+          loadHome = true;
+        }
       }
       if (!this.fence(owner, notice)) return;
       sessionStorage.removeItem(intentKey);
@@ -323,8 +353,18 @@ export class AppSession {
       const accepted = this.writeNotice(owner, notice, identity.activation); if (!accepted) return;
       notice = accepted;
       if (!this.fence(owner, notice)) return;
+      if (loadHome) {
+        // A different account starts on the home page in a new document. The
+        // router applies a history change as a transition, after a session
+        // change, so publishing the account here would first render the
+        // previous page under it. This document makes no further requests.
+        this.publish({ identity: null, loading: true, changed: false, error: null });
+        this.navigate(appHome());
+        this.live = false;
+        return;
+      }
       this.publish({ identity, loading: false, changed: false, error: null });
-    } catch { if (this.fence(owner, notice)) this.clear(false, 'Cannot verify app session. Try again.', undefined, 'keep'); }
+    } catch { if (this.fence(owner, notice)) this.clear(this.state.changed || !!selected, 'Cannot verify app session. Try again.', undefined, 'keep'); }
   }
   async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     return this.scopedRequest<T>(endpoint, options);
@@ -342,7 +382,8 @@ export class AppSession {
   }
   private async scopedRequest<T>(endpoint: string, options: RequestInit, operationCheck?: () => void, maxBytes?: number, mode?: 'read' | 'disclosure' | 'native'): Promise<T> {
     const identity = this.state.identity, epoch = this.epoch;
-    if (!this.live || !identity || identity.expires <= this.now()) { this.clear(false, null, identity && identity.expires <= this.now() ? 'expired' : undefined); throw Error('Sign in required'); }
+    if (!this.live || !identity) throw Error('Sign in required');
+    if (identity.expires <= this.now()) { this.expire(); throw Error('Sign in required'); }
     const notice = this.captureNotice();
     if (!notice || !this.current(epoch, identity.activation)) throw Error('App context changed');
     const owner = { epoch, operation: this.operation };
@@ -350,7 +391,7 @@ export class AppSession {
       operationCheck?.();
       if (!this.fence(owner, notice, identity.activation, false) || identity.expires <= this.now()) throw Error('App context changed');
     };
-    const abort = new AbortController(); this.requests.add(abort);
+    const abort = new AbortController(), stop = () => abort.abort(); this.requests.add(abort);
     const onAbort = () => abort.abort(); options.signal?.addEventListener('abort', onAbort, { once: true }); if (options.signal?.aborted) abort.abort();
     try {
       const headers = new Headers(options.headers); headers.set('X-OPS-App-Session', identity.activation); headers.delete('Authorization'); headers.delete('X-Impersonate-Token');
@@ -358,26 +399,26 @@ export class AppSession {
       const res = await this.transport(this.base + endpoint, { ...options, credentials: 'include', cache: 'no-store', redirect: 'error', headers, signal: abort.signal });
       check();
       if (mode === 'read' && res.status === 409) {
-        const raw = await boundedBody(res, 1024, check); check();
+        const raw = await boundedBody(res, 1024, check, stop); check();
         if (readFailure(raw) === 'cursor_stale') throw new ReadHTTPError(409, 'cursor_stale');
         this.clear(true); throw Error('App context changed');
       }
       if (mode === 'disclosure' && res.status === 409) {
-        const raw = await boundedBody(res, 1024, check); check();
+        const raw = await boundedBody(res, 1024, check, stop); check();
         if (/^\s*\{\s*"error"\s*:\s*"disclosure context changed"\s*\}\s*$/.test(raw)) throw new DisclosureHTTPError(409);
         this.clear(true); throw Error('App context changed');
       }
       if (res.status === 409 && maxBytes && walletEndpoint(endpoint)) {
         let raw: string;
-        try { raw = await boundedBody(res, 1024, check); }
+        try { raw = await boundedBody(res, 1024, check, stop); }
         catch { check(); this.clear(true); throw Error('App context changed'); }
         check();
         if (/^\s*\{\s*"error"\s*:\s*"wallet state conflict"\s*\}\s*$/.test(raw)) throw new WalletHTTPError(409);
       }
       if (res.status === 409 || res.status === 401) { this.clear(res.status === 409); throw Error('App context changed'); }
-      if (!res.ok && maxBytes) { const raw = await boundedBody(res, 1024, check); check(); if (mode === 'read') throw new ReadHTTPError(res.status, readFailure(raw) ?? 'unavailable'); if (mode === 'native') throw Error(res.status===403?'Your current permissions do not allow this request.':'The contract request could not be completed.'); if (mode === 'disclosure') throw new DisclosureHTTPError(res.status); throw new WalletHTTPError(res.status); }
+      if (!res.ok && maxBytes) { const raw = await boundedBody(res, 1024, check, stop); check(); if (mode === 'read') throw new ReadHTTPError(res.status, readFailure(raw) ?? 'unavailable'); if (mode === 'native') throw Error(res.status===403?'Your current permissions do not allow this request.':'The contract request could not be completed.'); if (mode === 'disclosure') throw new DisclosureHTTPError(res.status); throw new WalletHTTPError(res.status); }
       if (!res.ok) throw Error(`API error: ${res.status}`);
-      const value: unknown = maxBytes ? JSON.parse(await boundedBody(res, maxBytes, check)) : await res.json();
+      const value: unknown = maxBytes ? JSON.parse(await boundedBody(res, maxBytes, check, stop)) : await res.json();
       check();
       return value as T;
     } catch (error) { this.fence(owner, notice, identity.activation, false); throw error;
@@ -385,25 +426,42 @@ export class AppSession {
   }
   async logout() {
     const identity = this.state.identity;
-    if (!identity || !this.live) return;
-    this.retireScopes();
-    let notice = this.captureNotice(); if (!notice) return;
-    const owner = { epoch: this.epoch, operation: ++this.operation };
+    if (!identity || !this.live || this.loggingOut?.epoch === this.epoch) return;
+    const notice = this.captureNotice();
+    if (!notice) return;
+    const owner = this.clear(true, null, undefined, 'forget', true);
     try {
-      const value: unknown = await this.request('/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      if (!this.fence(owner, notice, identity.activation)) return;
+      if (!this.fence(owner, notice)) throw Error('App context changed');
+      leavePrivateRoute();
+      if (!this.fence(owner, notice)) throw Error('App context changed');
+      const abort = new AbortController();
+      const res = await this.transport(this.base + '/auth/logout', {
+        method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error',
+        headers: new Headers({ 'Content-Type': 'application/json', 'X-OPS-App-Session': identity.activation }),
+        body: '{}', signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]),
+      });
+      const check = () => {
+        if (!this.fence(owner, notice)) throw Error('App context changed');
+      };
+      check();
+      if (!res.ok) throw Error('Unverified logout');
+      const value: unknown = JSON.parse(await boundedBody(res, 1024, check, () => abort.abort()));
+      check();
       if (!value || typeof value !== 'object' || !exactKeys(value, ['logged_out']) || Object.keys(value).length !== 1 || (value as { logged_out?: unknown }).logged_out !== true) throw Error('Unverified logout');
-      const accepted = this.writeNotice(owner, notice, null); if (!accepted) return;
-      notice = accepted;
+      const accepted = this.writeNotice(owner, notice, null);
+      if (!accepted) throw Error('App context changed');
+      if (this.fence(owner, accepted)) this.publish({ identity: null, loading: false, changed: false, error: null });
+    } catch (error) {
+      if (this.fence(owner, notice)) this.publish({ identity: null, loading: false, changed: true, error: 'Could not confirm sign-out. Verify the app session to continue.' });
+      throw error;
     } finally {
-      if (this.fence(owner, notice, identity.activation)) {
-        sessionStorage.removeItem(intentKey);
-        if (this.fence(owner, notice, identity.activation)) this.clear();
-      }
+      if (this.loggingOut === owner) this.loggingOut = null;
     }
   }
-  async login(returnPath = window.location.pathname + window.location.search, renew = false) {
-    if (!this.live || !localReturn(returnPath)) throw Error('Invalid return path');
+  async login(returnPath?: string, renew = false) {
+    if (!this.live || this.loggingOut?.epoch === this.epoch) throw Error('App context changed');
+    returnPath ??= renew ? window.location.pathname + window.location.search : appHome();
+    if (!localReturn(returnPath)) throw Error('Invalid return path');
     this.retireScopes();
     const notice = this.captureNotice(); if (!notice) return;
     const selected = this.state.identity, owner = { epoch: this.epoch, operation: ++this.operation };

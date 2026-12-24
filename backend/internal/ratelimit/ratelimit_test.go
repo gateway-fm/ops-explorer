@@ -21,6 +21,7 @@ package ratelimit
 // prefix per the coexistence contract.
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -504,5 +505,37 @@ func TestRateLimiterRejectionHasRetryAfterAndOpaqueBody(t *testing.T) {
 	}
 	if body := strings.TrimSpace(w.Body.String()); body != `{"error":"rate limit exceeded"}` {
 		t.Errorf("body %q, want the opaque error", body)
+	}
+}
+
+// The Explorer V2 ingress limiter sits behind the frontend's nginx. Clients
+// behind that private proxy get their own buckets; a public peer's
+// X-Forwarded-For never selects a bucket, and an operator can key on the TCP
+// peer alone.
+func TestBoundedLimiterKeysClientsBehindAPrivateProxy(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	take := func(rl *Limiter, peer, xff string) bool {
+		r := httptest.NewRequest(http.MethodGet, "/api/auth/status", nil)
+		r.RemoteAddr = peer
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		return rl.TakeRequest(r).Allowed()
+	}
+	rl := NewBounded(ctx, 1, time.Minute, 16)
+	if !take(rl, "172.18.0.5:1", "198.51.100.7") || !take(rl, "172.18.0.5:1", "198.51.100.8") {
+		t.Fatal("two clients behind one private proxy share a bucket")
+	}
+	if take(rl, "172.18.0.5:1", "198.51.100.7") {
+		t.Fatal("a client's second request in the window was allowed")
+	}
+	if !take(rl, "203.0.113.9:1", "198.51.100.20") || take(rl, "203.0.113.9:1", "198.51.100.21") {
+		t.Fatal("X-Forwarded-For from a public peer selected the bucket")
+	}
+	peerOnly := NewBounded(ctx, 1, time.Minute, 16)
+	KeyConfig{TrustedHops: 0, HopsSet: true}.Apply(peerOnly)
+	if !take(peerOnly, "172.18.0.5:1", "198.51.100.7") || take(peerOnly, "172.18.0.5:1", "198.51.100.8") {
+		t.Fatal("RATE_LIMIT_TRUSTED_HOPS=0 did not key on the TCP peer")
 	}
 }

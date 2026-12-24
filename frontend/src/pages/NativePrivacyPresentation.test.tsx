@@ -60,5 +60,18 @@ describe('compact native transaction transfers',()=>{
   it('retains a first-page restart when earlier cursor coordinates have been pruned',async()=>{
     const owner=navigationOwner(session.state.identity,`/transactions/${hash}/transfers`,25,'')!;let position=firstPosition(owner,session.state.identity.expires);for(let i=0;i<26;i++)position=advancePosition(position,`opaque-${i}`);savePosition({...position,index:0});setup({items:[],page});mount();await screen.findByText(new RegExp(`^Page ${position.offset+1}\\.`));expect(screen.getByRole('button',{name:'Previous'})).toBeDisabled();fireEvent.click(screen.getByRole('button',{name:'Restart transfers from the first page'}));await waitFor(()=>expect(document.querySelector('[data-label="ERC-20 Tokens Transferred"]')).toBeNull());
   });
+  it('keeps a saved transfers page when the trace list opens on the same history entry',async()=>{
+    const owner=navigationOwner(session.state.identity,`/transactions/${hash}/transfers`,25,'')!;
+    savePosition(advancePosition(firstPosition(owner,session.state.identity.expires),'opaque-saved'));
+    session.read.mockImplementation(async(path:string)=>path===`/v2/explorer/transactions/${hash}`?tx:path.includes('/transfers?')?{items:[],page:{...page,hasMore:null,scanLimited:true,next:'opaque-later'}}:path.includes('/internal?')?{items:[trace],page}:null);
+    mount('trace');
+    await screen.findByTestId('native-trace-node');
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,50));});
+    const transfers=session.read.mock.calls.map(([path])=>path as string).filter(path=>path.includes('/transfers?'));
+    expect(transfers.length).toBeGreaterThan(0);
+    expect(transfers.filter(path=>!path.includes('cursor=opaque-saved'))).toEqual([]);
+    fireEvent.click(screen.getByTestId('tab-overview'));
+    expect(await screen.findByText(/^Page 2\./)).toBeInTheDocument();
+  });
   it('continues an empty scan-limited page and keeps Previous on a later exhausted empty page',async()=>{const advancing={items:[],page:{...page,hasMore:null,scanLimited:true,next:'opaque-next'}};session.read.mockImplementation(async(path:string)=>path===`/v2/explorer/transactions/${hash}`?tx:path.includes('/transfers?')?path.includes('cursor=opaque-next')?{items:[],page}:advancing:null);mount();const next=await screen.findByRole('button',{name:'Continue'});expect(next).toBeEnabled();expect(screen.queryByRole('table')).toBeNull();fireEvent.click(next);await screen.findByText(/^Page 2\./);expect(screen.getByRole('button',{name:'Previous'})).toBeEnabled();expect(screen.getByRole('button',{name:'Continue'})).toBeDisabled();fireEvent.click(screen.getByRole('button',{name:'Previous'}));await screen.findByText(/^Page 1\./);expect(screen.getByRole('button',{name:'Continue'})).toBeEnabled();});
 });

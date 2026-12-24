@@ -15,26 +15,37 @@ import { AddressTransactionsTable } from './AddressPresentation';
 import { StateMessage } from './StateMessage';
 import { Loader2 } from 'lucide-react';
 
+// Several lists on one page can record a position in the same commit, each
+// from the same captured history entry. Each later write for that entry starts
+// from the references already written for it, so no list's reference is
+// dropped. Other history entries keep their own references.
+let lastReferences: {key: string; pages: string[]} | undefined;
+function historyReferences(key: string, captured: unknown, next: NativePosition): string[] {
+  const pages = boundedHistoryPositions(lastReferences?.key === key ? lastReferences.pages : captured, next);
+  lastReferences = {key, pages};
+  return pages;
+}
+
 // eslint-disable-next-line react-refresh/only-export-components -- shared helper kept next to the component that uses it
 export function useNativePage<T>(path: string | null, decode: (raw: unknown) => Page<T>, limit = 25, filters = '', enabled = true) {
   const identity = useSyncExternalStore(appSession.subscribe, appSession.snapshot).identity;
   const location = useLocation(), navigate = useNavigate();
   const owner = navigationOwner(identity, path, limit, filters);
-  const pointers = (location.state as {nativePages?: Record<string, unknown>} | null)?.nativePages;
+  const pointers = (location.state as {nativePages?: unknown} | null)?.nativePages;
   const [position, setPosition] = useState<{key: string; value: NativePosition}>();
-  const restored = owner ? restorePosition(owner, pointers?.[owner]) : undefined;
+  const restored = owner ? restorePosition(owner, pointers) : undefined;
   const candidate = owner && (position?.key === location.key && position.value.owner === owner ? position.value : restored);
   // eslint-disable-next-line react-hooks/purity -- a stale saved position is dropped at render time; it never extends access
   const current = candidate && candidate.expires > Date.now() ? candidate : owner && identity ? firstPosition(owner, identity.expires) : undefined;
   const persist = (next: NativePosition) => {
     savePosition(next); setPosition({key: location.key, value: next});
     const state = location.state && typeof location.state === 'object' ? location.state : {};
-    void navigate({pathname: location.pathname, search: location.search, hash: location.hash}, {replace: true, state: {...state, nativePages: boundedHistoryPositions(state.nativePages,next)}});
+    void navigate({pathname: location.pathname, search: location.search, hash: location.hash}, {replace: true, state: {...state, nativePages: historyReferences(location.key, state.nativePages, next)}});
   };
   useEffect(() => {
     if (!enabled || !current) return;
     savePosition(current); setPosition({key: location.key, value: current});
-    if (owner && (pointers?.[owner] === undefined || !restored)) persist(current);
+    if (owner && (pointers === undefined || !restored)) persist(current);
   }, [owner, enabled, location.key, current?.id]);
   const query = new URLSearchParams(filters); query.sort(); query.set('limit', String(limit));
   const endpoint = path && enabled && current ? readTarget(path, query, current.cursors[current.index]) : null;
@@ -42,7 +53,7 @@ export function useNativePage<T>(path: string | null, decode: (raw: unknown) => 
   return {...read, endpoint, index: current ? current.offset + current.index : 0, canPrevious: !!current?.index,
     trimmed: !!current?.offset,
     next: () => { if (current && read.data?.page.next) persist(advancePosition(current, read.data.page.next)); },
-    previous: () => { if (current && current.index > 0) persist({...current, index: current.index - 1}); },
+    previous: () => { if (current && current.index > 0) persist({...current, id: crypto.randomUUID(), index: current.index - 1}); },
     reset: () => {if (owner && identity) persist(firstPosition(owner, identity.expires)); read.refresh?.();},
   };
 }

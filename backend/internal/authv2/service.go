@@ -10,20 +10,24 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"explorer/internal/ratelimit"
 )
 
 // Service owns only this confidential application's bounded operational state.
 // The approved Source and signing keys remain immutable for its lifetime.
 type Service struct {
-	source *Source
-	codec  *codec
-	store  *store
-	clock  Clock
-	client *http.Client
-	slots  chan struct{}
-	stop   context.CancelFunc
-	done   chan struct{}
-	once   sync.Once
+	source    *Source
+	codec     *codec
+	store     *store
+	clock     Clock
+	client    *http.Client
+	slots     chan struct{}
+	bodySlots chan struct{}
+	ingress   *ratelimit.Limiter
+	stop      context.CancelFunc
+	done      chan struct{}
+	once      sync.Once
 }
 
 func New(ctx context.Context, source *Source, bindings []SecretBinding, dsn string, clock Clock) (*Service, error) {
@@ -44,7 +48,7 @@ func New(ctx context.Context, source *Source, bindings []SecretBinding, dsn stri
 	transport.ResponseHeaderTimeout = 20 * time.Second
 	client := &http.Client{Transport: transport, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	loop, cancel := context.WithCancel(ctx)
-	s := &Service{source: source, codec: c, store: st, clock: clock, client: client, slots: make(chan struct{}, 32), stop: cancel, done: make(chan struct{})}
+	s := &Service{source: source, codec: c, store: st, clock: clock, client: client, slots: make(chan struct{}, 32), bodySlots: make(chan struct{}, 32), ingress: ratelimit.NewBounded(loop, 600, 10*time.Second, 16384), stop: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(s.done)
 		if !source.spec.Retention.Enabled {
@@ -95,6 +99,15 @@ func (s *Service) SetupJSON() []byte {
 	}
 	return s.source.SetupJSON()
 }
+
+// SetIngressKeys selects how the request limit tells clients apart, from
+// RATE_LIMIT_TRUSTED_PROXIES and RATE_LIMIT_TRUSTED_HOPS. Call before serving.
+func (s *Service) SetIngressKeys(k ratelimit.KeyConfig) {
+	if s != nil && s.ingress != nil {
+		k.Apply(s.ingress)
+	}
+}
+
 func (s *Service) Ready() bool {
 	return s != nil && s.source != nil && s.store != nil && !s.store.closed.Load()
 }
@@ -109,7 +122,7 @@ func returnPath(raw string) bool {
 		}
 	}
 	u, e := url.Parse(raw)
-	if e != nil || u.IsAbs() || u.Host != "" || u.User != nil || u.Fragment != "" || u.RawFragment != "" || u.Opaque != "" || u.String() != raw || path.Clean(u.Path) != u.Path || strings.HasPrefix(u.Path, "//") || strings.Contains(u.Path, "\\") {
+	if e != nil || u.IsAbs() || u.Host != "" || u.User != nil || u.Fragment != "" || u.RawFragment != "" || u.Opaque != "" || u.String() != raw || !cleanPath(u.Path) || strings.HasPrefix(u.Path, "//") || strings.Contains(u.Path, "\\") {
 		return false
 	}
 	// Encoded controls and network-path aliases cannot become a later redirect.
@@ -120,6 +133,15 @@ func returnPath(raw string) bool {
 	}
 	return true
 }
+
+// cleanPath accepts a path without empty, "." or ".." segments. One trailing
+// slash is kept, so an app served under a base path such as "/explorer/" can
+// return to its own home page.
+func cleanPath(p string) bool {
+	clean := path.Clean(p)
+	return p == clean || clean != "/" && p == clean+"/"
+}
+
 func equalToken(a, b string) bool {
 	return len(a) == len(b) && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }

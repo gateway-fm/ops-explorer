@@ -49,7 +49,7 @@ export function NativeAuthenticationPrompt({ state }: { state: SessionState }) {
     </button>}
     {login}
     {!accountChanged && state.error && <button type="button" className="btn-secondary" disabled={busy} aria-busy={pending === 'check'}
-      onClick={() => { void run('check', () => appSession.check()); }}>
+      onClick={() => { void run('check', () => appSession.check(true)); }}>
       <RefreshCw className={`w-4 h-4 ${pending === 'check' ? 'animate-spin' : ''}`} aria-hidden="true" />
       {pending === 'check' ? 'Checking session…' : 'Check again'}
     </button>}

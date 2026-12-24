@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -17,6 +16,7 @@ import (
 
 	"explorer/internal/authv2"
 	"explorer/internal/authv2admin"
+	"explorer/internal/authv2test"
 )
 
 // This explicit offline setup only accepts a new, empty local CI database.
@@ -26,13 +26,9 @@ func TestPrepareOwnedV2Database(t *testing.T) {
 		t.Skip("explicit owned CI database initialization only")
 	}
 	dsn := os.Getenv("E2B_TEST_OWNER_DSN")
-	u, err := url.Parse(dsn)
-	if err != nil || u.Scheme != "postgres" || (u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") || !strings.HasPrefix(strings.TrimPrefix(u.Path, "/"), "ops_v2_ci_") || u.RawQuery != "sslmode=disable" || u.Fragment != "" {
-		t.Fatal("requires an empty local ops_v2_ci_* test database")
-	}
-	config, err := pgx.ParseConfig(dsn)
-	if err != nil || (config.Host != "localhost" && config.Host != "127.0.0.1") || !strings.HasPrefix(config.Database, "ops_v2_ci_") || len(config.Fallbacks) != 0 || config.TLSConfig != nil {
-		t.Fatal("effective connection must select only the owned local fixture")
+	config, err := authv2test.FixtureConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -64,5 +60,8 @@ func TestPrepareOwnedV2Database(t *testing.T) {
 	}
 	if err = authv2admin.Run(ctx, dsn, source, "migrate", false); err != nil {
 		t.Fatal("actual offline SSO migration", err)
+	}
+	if _, err = conn.Exec(ctx, "CREATE TABLE public.explorer_native_v2_fixture (disposable boolean PRIMARY KEY CHECK (disposable)); INSERT INTO public.explorer_native_v2_fixture VALUES (true)"); err != nil {
+		t.Fatal("mark disposable fixture", err)
 	}
 }

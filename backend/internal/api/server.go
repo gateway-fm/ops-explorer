@@ -656,6 +656,9 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	if s.v2 != nil {
 		srv.MaxHeaderBytes = 64 << 10
+		srv.ReadTimeout = 10 * time.Second
+		srv.WriteTimeout = 35 * time.Second
+		srv.IdleTimeout = time.Minute
 	}
 
 	go func() {

@@ -2,14 +2,40 @@ package authv2
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 )
+
+type clientKey struct{}
+
+// withClient records the browser client the ingress resolved, when it is an
+// IP address.
+func withClient(ctx context.Context, key string) context.Context {
+	a, e := netip.ParseAddr(key)
+	if e != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, clientKey{}, a.Unmap().WithZone("").String())
+}
+
+// ForwardClient sets the X-Forwarded-For of a request to OPS to exactly one
+// address: the browser client the ingress resolved for the request whose
+// context out carries. A header the browser sent is never passed on or
+// appended to; without a resolved client, out has no X-Forwarded-For. OPS
+// lists this API as a trusted proxy to limit requests per browser client.
+func ForwardClient(out *http.Request) {
+	out.Header.Del("X-Forwarded-For")
+	if client, ok := out.Context().Value(clientKey{}).(string); ok {
+		out.Header.Set("X-Forwarded-For", client)
+	}
+}
 
 func mergeVary(h http.Header, names ...string) {
 	seen := map[string]bool{}
@@ -41,6 +67,10 @@ type policyWriter struct {
 	http.ResponseWriter
 	origin string
 	sent   bool
+	// unreadBody marks an HTTP/1 request whose declared body the ingress has
+	// not read. A response written then closes the connection and ends its
+	// reads, so the server waits for no body bytes a client may never send.
+	unreadBody bool
 }
 
 func (w *policyWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -54,6 +84,9 @@ func (w *policyWriter) policy() {
 		h.Set("Access-Control-Allow-Origin", w.origin)
 		h.Set("Access-Control-Allow-Credentials", "true")
 	}
+	if w.unreadBody {
+		h.Set("Connection", "close")
+	}
 }
 func (w *policyWriter) WriteHeader(status int) {
 	if w.sent {
@@ -64,6 +97,9 @@ func (w *policyWriter) WriteHeader(status int) {
 	}
 	w.policy()
 	w.sent = true
+	if w.unreadBody {
+		_ = http.NewResponseController(w.ResponseWriter).SetReadDeadline(time.Now())
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 func (w *policyWriter) Write(b []byte) (int, error) {
@@ -84,12 +120,8 @@ func (w *policyWriter) Flush() { _ = w.FlushError() }
 // mounted route table, not an arbitrary path prefix, for credentialed preflight.
 func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string) bool) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-		w := &policyWriter{ResponseWriter: out}
+		w := &policyWriter{ResponseWriter: out, unreadBody: r.ProtoMajor == 1 && (r.ContentLength != 0 || len(r.TransferEncoding) != 0)}
 		cachePolicy(w.Header())
-		if !s.Ready() {
-			fail(w, ErrUnavailable)
-			return
-		}
 		origins := r.Header.Values("Origin")
 		if r.Host != s.source.host || len(origins) > 1 || len(r.URL.RawQuery) > 8192 || len(r.URL.Path) > 2048 || strings.ContainsAny(r.URL.Path, "\\\x00\r\n") || r.URL.RawPath != "" {
 			fail(w, ErrInvalid)
@@ -101,6 +133,18 @@ func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string)
 				return
 			}
 			w.origin = s.source.spec.AppOrigin
+		}
+		if !s.Ready() {
+			fail(w, ErrUnavailable)
+			return
+		}
+		client := ""
+		if s.ingress != nil {
+			client = s.ingress.ClientKey(r)
+			if decision := s.ingress.Take(client); !decision.Allowed() {
+				decision.Reject(w)
+				return
+			}
 		}
 		if r.Method == "OPTIONS" {
 			mergeVary(w.Header(), "Access-Control-Request-Method", "Access-Control-Request-Headers")
@@ -149,6 +193,17 @@ func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string)
 			fail(w, ErrInvalid)
 			return
 		}
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			(r.ContentLength != 0 || len(r.TransferEncoding) != 0) {
+			fail(w, ErrInvalid)
+			return
+		}
+		if r.Method == http.MethodPost && methodAllowed != nil && methodAllowed(r.URL.Path, r.Method) && s.bodySlots != nil {
+			if !s.bufferRequest(w, r) {
+				return
+			}
+			w.unreadBody = false
+		}
 		select {
 		case s.slots <- struct{}{}:
 			defer func() { <-s.slots }()
@@ -156,7 +211,7 @@ func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string)
 			fail(w, ErrUnavailable)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(withClient(r.Context(), client), 30*time.Second)
 		defer cancel()
 		deadline, _ := ctx.Deadline()
 		rc := http.NewResponseController(w)
@@ -184,6 +239,43 @@ func (s *Service) Boundary(next http.Handler, methodAllowed func(string, string)
 			w.WriteHeader(200)
 		}
 	})
+}
+
+const maxV2RequestBody = 256 << 10
+
+// Read request bodies in a separate, bounded pool before admitting request
+// work. Health and bodyless requests do not compete for these slots.
+func (s *Service) bufferRequest(w http.ResponseWriter, r *http.Request) bool {
+	if r.ContentLength > maxV2RequestBody {
+		fail(w, ErrInvalid)
+		return false
+	}
+	select {
+	case s.bodySlots <- struct{}{}:
+		defer func() { <-s.bodySlots }()
+	default:
+		fail(w, ErrUnavailable)
+		return false
+	}
+	rc := http.NewResponseController(w)
+	deadline := time.Now().Add(2 * time.Second)
+	if d, ok := r.Context().Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if err := rc.SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		fail(w, ErrUnavailable)
+		return false
+	}
+	if r.Body == nil {
+		return true
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxV2RequestBody+1))
+	if err != nil || len(raw) > maxV2RequestBody {
+		fail(w, ErrInvalid)
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	return true
 }
 
 type privateWriter struct {

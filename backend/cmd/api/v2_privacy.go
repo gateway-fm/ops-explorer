@@ -6,6 +6,7 @@ import (
 	"context"
 	"explorer/internal/api"
 	"explorer/internal/authv2"
+	"explorer/internal/ratelimit"
 	"explorer/pkg/log"
 	"io"
 	"net/http"
@@ -56,6 +57,12 @@ func startV2IfSelected() (bool, error) {
 			return true, authv2.ErrInvalid
 		}
 	}
+	// The request limit tells clients apart the same way the V1 API does; an
+	// invalid setting stops startup rather than fall back to another key.
+	keys, e := ratelimit.ParseKeyConfig(os.Getenv("RATE_LIMIT_TRUSTED_PROXIES"), os.Getenv("RATE_LIMIT_TRUSTED_HOPS"))
+	if e != nil {
+		return true, e
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	session, e := authv2.New(ctx, source, bindings, os.Getenv("EXPLORER_SSO_APP_DSN"), nil)
@@ -63,6 +70,8 @@ func startV2IfSelected() (bool, error) {
 		return true, e
 	}
 	defer session.Close()
+	session.SetIngressKeys(keys)
+	log.Info("v2 request limit", "key", keys.String())
 	provider := api.NewV2ReadClient(session)
 	server, e := api.NewV2(session, provider, port)
 	if e != nil {

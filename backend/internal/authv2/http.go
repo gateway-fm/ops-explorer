@@ -272,6 +272,7 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.SetBasicAuth(url.QueryEscape(s.source.spec.ClientID), url.QueryEscape(s.codec.clientSecret))
+	ForwardClient(req)
 	resp, e := s.client.Do(req)
 	if e != nil {
 		fail(w, ErrUnavailable)

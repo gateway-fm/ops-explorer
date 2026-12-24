@@ -14,9 +14,15 @@ case "${EXPLORER_AUTH_PROTOCOL:-}" in
     echo "Browser entry: V1"
     ;;
   ops-v2)
-    rm -rf "${HTML_DIR:?}"/*
-    cp -R /usr/share/nginx/ui-v2/. "$HTML_DIR"/
-    mv "$HTML_DIR/index-v2.html" "$HTML_DIR/index.html"
+    # Any failed step, or a page that is not the V2 entry afterwards, stops
+    # the container rather than serve the V1 app or a partial copy.
+    if ! { rm -rf "${HTML_DIR:?}"/* &&
+      cp -R /usr/share/nginx/ui-v2/. "$HTML_DIR"/ &&
+      mv "$HTML_DIR/index-v2.html" "$HTML_DIR/index.html" &&
+      grep -q '<meta name="explorer-entry" content="ops-v2"' "$HTML_DIR/index.html"; }; then
+      echo "The OPS V2 browser entry is missing from this image" >&2
+      exit 1
+    fi
     echo "Browser entry: OPS V2"
     ;;
   *)
@@ -58,8 +64,9 @@ AGENT_CONF_SRC="/etc/nginx/agent-endpoints.d"
 rm -f "$AGENT_CONF_DIR"/*.conf
 case "${AGENT_ENDPOINTS:-false}" in
   true)
-    if [ "${PRIVACY_MODE:-false}" != "false" ] || [ "${VITE_PRIVACY_MODE:-false}" = "true" ] || [ "${EXPLORER_AUTH_PROTOCOL:-}" = "ops-v2" ]; then
-      echo "AGENT_ENDPOINTS=true is not allowed in privacy mode (PRIVACY_MODE=${PRIVACY_MODE:-}, VITE_PRIVACY_MODE=${VITE_PRIVACY_MODE:-}, EXPLORER_AUTH_PROTOCOL=${EXPLORER_AUTH_PROTOCOL:-})" >&2
+    if [ "${PRIVACY_MODE:-false}" != "false" ] || [ "${VITE_PRIVACY_MODE:-false}" = "true" ] ||
+       [ "${VITE_AUTH_PROTOCOL:-}" = "ops-v2" ] || [ "${EXPLORER_AUTH_PROTOCOL:-}" = "ops-v2" ]; then
+      echo "AGENT_ENDPOINTS=true is not allowed in privacy mode (PRIVACY_MODE=${PRIVACY_MODE:-}, VITE_PRIVACY_MODE=${VITE_PRIVACY_MODE:-}, VITE_AUTH_PROTOCOL=${VITE_AUTH_PROTOCOL:-}, EXPLORER_AUTH_PROTOCOL=${EXPLORER_AUTH_PROTOCOL:-})" >&2
       exit 1
     fi
     cp "$AGENT_CONF_SRC/agent-endpoints-on.conf" "$AGENT_CONF_DIR/agent-endpoints.conf"
@@ -74,6 +81,14 @@ case "${AGENT_ENDPOINTS:-false}" in
     exit 1
     ;;
 esac
+
+# The native privacy API already logs route patterns. The edge must not
+# record browser locations or OAuth callback query parameters.
+if [ "${VITE_AUTH_PROTOCOL:-}" = "ops-v2" ] || [ "${EXPLORER_AUTH_PROTOCOL:-}" = "ops-v2" ]; then
+  printf '%s\n' 'access_log off;' > /etc/nginx/conf.d/00-native-access-log.conf || exit 1
+else
+  rm -f /etc/nginx/conf.d/00-native-access-log.conf
+fi
 
 # Start nginx
 exec nginx -g "daemon off;"

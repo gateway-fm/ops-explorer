@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 )
 
 // RedactHTTPPaths controls whether HTTPMiddleware masks on-chain identifiers in
@@ -78,17 +80,30 @@ func redactPath(path string) string {
 	return hexIdentifier.ReplaceAllString(out, redactedSegment)
 }
 
-// HTTPMiddleware logs each request after it completes using this package's
-// structured format. Drop-in replacement for chi's middleware.Logger — the
-// difference is that the line goes through Info() with key/value pairs
-// instead of being formatted by the stdlib logger.
+// HTTPMiddleware records completed requests using the configured V1 path
+// redaction policy.
 func HTTPMiddleware(next http.Handler) http.Handler {
+	return logRequests(next, false)
+}
+
+// RouteHTTPMiddleware records only registered route patterns. Paths to which
+// routing never dispatched are classified as unmatched.
+func RouteHTTPMiddleware(next http.Handler) http.Handler {
+	return logRequests(next, true)
+}
+
+func logRequests(next http.Handler, patternsOnly bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
 		start := time.Now()
 		next.ServeHTTP(rec, r)
 		path := r.URL.Path
-		if RedactHTTPPaths {
+		if patternsOnly {
+			path = "unmatched"
+			if route := chi.RouteContext(r.Context()); route != nil && route.RoutePattern() != "" {
+				path = route.RoutePattern()
+			}
+		} else if RedactHTTPPaths {
 			path = redactPath(path)
 		}
 		Info("http request",

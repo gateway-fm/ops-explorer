@@ -218,7 +218,7 @@ func (s *Server) nativeUpstream(r *http.Request, method, path string, body []byt
 	if e = s.v2.CheckCurrent(r.Context()); e != nil {
 		return nil, e
 	}
-	response, e := s.v2Reads.client.Do(upstream)
+	response, e := s.v2Reads.do(upstream)
 	if e != nil {
 		return nil, authv2.ErrUnavailable
 	}

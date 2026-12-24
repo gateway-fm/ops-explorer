@@ -15,6 +15,37 @@ beforeEach(() => { localStorage.clear(); sessionStorage.clear(); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
 describe('one original app activation owns private requests', () => {
+  it('does not cancel a private response that was read to its end', async () => {
+    const body = response({ items: [] }), source = body.body!, cancel = vi.fn(), getReader = source.getReader.bind(source);
+    vi.spyOn(source, 'getReader').mockImplementation((() => { const reader = getReader(), original = reader.cancel.bind(reader); reader.cancel = (reason?: unknown) => { cancel(); return original(reason); }; return reader; }) as typeof source.getReader);
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(body);
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
+    await expect(session.read('/v2/explorer/blocks')).resolves.toEqual({ items: [] });
+    expect(cancel).not.toHaveBeenCalled();
+  });
+  it('lets the browser drain a copy of a private response it reads to the end', async () => {
+    const body = response({ items: [] }), clone = vi.spyOn(body, 'clone');
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(body);
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
+    await expect(session.read('/v2/explorer/blocks')).resolves.toEqual({ items: [] });
+    expect(clone).toHaveBeenCalledOnce();
+  });
+  it('aborts a private request whose response exceeds its bound', async () => {
+    let request: AbortSignal | undefined;
+    const oversized = () => new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new Uint8Array((8 << 20) + 1)); } }), { headers: { 'Content-Type': 'application/json' } });
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockImplementationOnce(async (_: string, init: RequestInit) => { request = init.signal ?? undefined; return oversized(); });
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
+    await expect(session.read('/v2/explorer/blocks')).rejects.toThrow('Private response is too large');
+    expect(request?.aborted).toBe(true);
+  });
+  it('aborts a sign-out request whose confirmation exceeds its bound', async () => {
+    let request: AbortSignal | undefined;
+    const oversized = new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new Uint8Array(1025)); } }), { headers: { 'Content-Type': 'application/json' } });
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockImplementationOnce(async (_: string, init: RequestInit) => { request = init.signal ?? undefined; return oversized; });
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
+    await expect(session.logout()).rejects.toThrow('Private response is too large');
+    expect(request?.aborted).toBe(true);
+  });
   it('rejects stale query results after an awaited body and explicit account adoption', async () => {
     const body = deferred<unknown>();
     const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce({ ok: true, status: 200, json: () => body.promise }).mockResolvedValueOnce(response({ error: 'session_changed' }, 409)).mockResolvedValueOnce(response(second));
@@ -29,11 +60,96 @@ describe('one original app activation owns private requests', () => {
   });
   it('does not let an older logout finally clear a newly accepted context', async () => {
     const pending = deferred<Response>();
-    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(response({}, 409)).mockResolvedValueOnce(response(second));
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(response(second));
     const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
-    const logout = session.logout(); await session.check(); await session.check(true);
+    const logout = session.logout();
+    const newer = notice(second.session_id);
+    localStorage.setItem(noticeKey, newer);
+    session.notice(event(newer));
+    await session.check(true);
     pending.resolve(response({ logged_out: true })); await expect(logout).rejects.toThrow('App context changed');
     expect(session.snapshot().identity?.activation).toBe(second.session_id);
+  });
+  it('keeps the explicit account confirmation after a failed status refresh', async () => {
+    const transport = vi.fn().mockResolvedValueOnce(response(first))
+      .mockResolvedValueOnce(response({}, 409)).mockRejectedValueOnce(Error('offline'))
+      .mockResolvedValueOnce(response(second)).mockResolvedValueOnce(response(second));
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch);
+    await session.check();
+    await session.check();
+    await session.check();
+    await session.check();
+    expect(session.snapshot().identity).toBeNull();
+    expect(session.snapshot().changed).toBe(true);
+    await session.check(true);
+    expect(session.snapshot().identity?.actor).toBe(second.did);
+  });
+  it('starts an accepted different account on the home page in a new document', async () => {
+    window.history.replaceState(null, '', '/transactions/0xabc');
+    try {
+      const navigate = vi.fn();
+      const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response({}, 409)).mockResolvedValueOnce(response(second));
+      const session = new AppSession('/api', () => 1000, transport as typeof fetch, navigate);
+      await session.check(); await session.check();
+      expect(session.snapshot().changed).toBe(true);
+      const published: (string | undefined)[] = [];
+      session.subscribe(() => { published.push(session.snapshot().identity?.actor); });
+      await session.check(true);
+      expect(published).not.toContain(second.did);
+      expect(session.snapshot()).toMatchObject({ identity: null, loading: true, error: null });
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/');
+      expect(JSON.parse(localStorage.getItem(noticeKey)!).activation).toBe(second.session_id);
+      await session.check(true);
+      await expect(session.request('/blocks')).rejects.toThrow('Sign in required');
+      expect(transport).toHaveBeenCalledTimes(3);
+    } finally { window.history.replaceState(null, '', '/'); }
+  });
+  it('keeps a different account off the previous page after the tab fails to update its storage', async () => {
+    window.history.replaceState(null, '', '/transactions/0xabc');
+    const tab = sessionStorage;
+    try {
+      const navigate = vi.fn();
+      const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response({}, 409))
+        .mockResolvedValueOnce(response(second)).mockResolvedValueOnce(response(second));
+      const session = new AppSession('/api', () => 1000, transport as typeof fetch, navigate);
+      await session.check(); await session.check();
+      vi.stubGlobal('sessionStorage', {
+        getItem: (key: string) => tab.getItem(key),
+        setItem: (key: string, value: string) => tab.setItem(key, value),
+        removeItem: (key: string) => { if (key === intentKey) throw new DOMException('Storage is unavailable', 'SecurityError'); tab.removeItem(key); },
+        clear: () => tab.clear(),
+      });
+      await session.check(true);
+      expect(session.snapshot()).toMatchObject({ identity: null, changed: true });
+      vi.stubGlobal('sessionStorage', tab);
+      const published: (string | undefined)[] = [];
+      session.subscribe(() => { published.push(session.snapshot().identity?.actor); });
+      await session.check(true);
+      expect(published).not.toContain(second.did);
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/');
+    } finally { vi.stubGlobal('sessionStorage', tab); window.history.replaceState(null, '', '/'); }
+  });
+  it('publishes an accepted different account directly on the home page', async () => {
+    const navigate = vi.fn();
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response({}, 409)).mockResolvedValueOnce(response(second));
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch, navigate);
+    await session.check(); await session.check(); await session.check(true);
+    expect(session.snapshot().identity?.actor).toBe(second.did);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+  it('keeps sign-out in control while a passive check runs', async () => {
+    const pending = deferred<Response>();
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockReturnValueOnce(pending.promise);
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch);
+    await session.check();
+    session.onClear(() => { void session.check(); });
+    const logout = session.logout();
+    expect(session.snapshot().identity).toBeNull();
+    await session.check();
+    expect(transport).toHaveBeenCalledTimes(2);
+    pending.resolve(response({ logged_out: true }));
+    await logout;
+    expect(JSON.parse(localStorage.getItem(noticeKey)!).activation).toBeNull();
   });
   it('clears every original token activation, including same-actor renewal, and suspends permanently', async () => {
     const next = { ...first, session_id: second.session_id };
@@ -44,8 +160,9 @@ describe('one original app activation owns private requests', () => {
     expect(transport).toHaveBeenCalledTimes(3); await expect(session.request('/blocks')).rejects.toThrow('Sign in required');
   });
   it('rejects wrong protocols, expired values, extra identity on false and malformed session IDs', () => {
-    for (const bad of [{ ...first, protocol: 'v1' }, { ...first, expires_at: 1000 }, { ...first, expires_at: 1331 }, { protocol: 'ops-v2', authenticated: false, did: first.did }, { ...first, session_id: 'not-a-session' }]) expect(() => parseStatus(bad, 1000)).toThrow();
+    for (const bad of [{ ...first, protocol: 'v1' }, { ...first, expires_at: 1000 }, { ...first, expires_at: 1601 }, { protocol: 'ops-v2', authenticated: false, did: first.did }, { ...first, session_id: 'not-a-session' }]) expect(() => parseStatus(bad, 1000)).toThrow();
     expect(parseStatus(first, 1000)?.actor).toBe(first.did);
+    expect(parseStatus({ ...first, expires_at: 1600 }, 1000)?.expires).toBe(1600);
   });
 });
 
@@ -91,10 +208,10 @@ describe('single opaque cross-document activation notice', () => {
     expect(JSON.parse(localStorage.getItem(noticeKey) ?? 'null')?.activation).toBeNull();
   });
   it('does not let held successful logout remove B notice or a newer tab intent', async () => {
-    const held = deferred<unknown>(), transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce({ ok: true, status: 200, json: () => held.promise });
+    const held = deferred<Response>(), transport = vi.fn().mockResolvedValueOnce(response(first)).mockReturnValueOnce(held.promise);
     const a = new AppSession('/api', () => 1000, transport as typeof fetch); await a.check(); const pending = a.logout(); await Promise.resolve();
     const b = new AppSession('/api', () => 1000, freshStatus(second) as typeof fetch); await b.check(); const current = localStorage.getItem(noticeKey);
-    sessionStorage.setItem(intentKey, 'newer-tab-intent'); held.resolve({ logged_out: true }); await expect(pending).rejects.toThrow('App context changed');
+    sessionStorage.setItem(intentKey, 'newer-tab-intent'); held.resolve(response({ logged_out: true })); await expect(pending).rejects.toThrow('App context changed');
     expect(localStorage.getItem(noticeKey)).toBe(current); expect(sessionStorage.getItem(intentKey)).toBe('newer-tab-intent'); expect(b.snapshot().identity?.actor).toBe(second.did);
   });
   it('fences held login JSON before an old renewal intent or navigation can publish', async () => {
@@ -189,7 +306,7 @@ describe('per-viewer browser state ends with the viewer', () => {
     const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response({ logged_out: true }));
     const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
     const p = save(first); sessionStorage.setItem(intentKey, intent());
-    window.history.replaceState({ usr: { nativePages: { [p.owner]: p } }, key: 'k', idx: 0 }, '');
+    window.history.replaceState({ usr: { nativePages: [p.id] }, key: 'k', idx: 0 }, '');
     await session.logout();
     expect(sessionStorage.getItem(navigationKey)).toBeNull(); expect(sessionStorage.getItem(intentKey)).toBeNull();
     expect(window.history.state.usr).toEqual({});
