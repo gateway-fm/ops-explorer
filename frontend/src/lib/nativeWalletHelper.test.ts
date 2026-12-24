@@ -129,6 +129,29 @@ describe('native ordinary-wallet helper', () => {
     await expect(connectNativeWallet(f.options)).rejects.toThrow('helper must use');
     expect(f.request).not.toHaveBeenCalled();
   });
+  it('lets the browser drain a copy of the helper context it reads', async () => {
+    const f = fixture();
+    let clone: ReturnType<typeof vi.spyOn> | undefined;
+    const transport = vi.fn(async () => {
+      const response = new Response(JSON.stringify(f.context), { headers: { 'Content-Type': 'application/json' } });
+      clone = vi.spyOn(response, 'clone');
+      return response;
+    }) as unknown as typeof fetch;
+    const wallet = await connectNativeWallet({ ...f.options, transport });
+    expect(clone).toHaveBeenCalledOnce();
+    wallet.dispose();
+  });
+  it('aborts the helper context request, not the operation, when its response is too large', async () => {
+    const f = fixture();
+    let request: AbortSignal | undefined;
+    const transport = vi.fn(async (_: string, init: RequestInit) => {
+      request = init.signal ?? undefined;
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new Uint8Array(8193)); } }), { headers: { 'Content-Type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    await expect(connectNativeWallet({ ...f.options, transport })).rejects.toThrow('Invalid helper response.');
+    expect(request?.aborted).toBe(true);
+    expect(f.abort.signal.aborted).toBe(false);
+  });
   it('refuses an existing wallet RPC URL bound to another helper token', async () => {
     const f = fixture();
     const original = f.provider.request;

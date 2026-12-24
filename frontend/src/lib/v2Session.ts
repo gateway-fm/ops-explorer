@@ -1,5 +1,6 @@
 import { getConfig } from './runtimeConfig';
 import { forgetNativeNavigation, retainNativeNavigation } from './nativeNavigation';
+import { readBoundedBody } from './responseBody';
 
 export const isV2 = () => import.meta.env.VITE_AUTH_PROTOCOL === 'ops-v2' || getConfig('VITE_AUTH_PROTOCOL') === 'ops-v2';
 export interface AppIdentity { actor: string; profile: string; activation: string; expires: number }
@@ -75,25 +76,11 @@ function readFailure(raw: string): string | null {
 // The Explorer only lists the user's own wallets. Linking and unlinking are
 // account changes made in the OPS account page.
 const walletEndpoint = (path: string, method = 'GET') => path === '/eth/addresses' && method === 'GET';
-async function boundedBody(response: Response, max: number, check: () => void): Promise<string> {
-  if (!response.body || response.redirected || !/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('Content-Type') ?? '')) throw Error('Invalid private response');
-  const reader = response.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true });
-  let raw = '', size = 0, ended = false;
-  try {
-    for (;;) {
-      const next = await reader.read(); ended = next.done; check();
-      if (next.done) break;
-      size += next.value.byteLength; if (size > max) throw Error('Private response is too large');
-      raw += decoder.decode(next.value, { stream: true });
-    }
-    raw += decoder.decode(); check(); return raw;
-  } finally {
-    // Cancel only a body left unread. A body read to its end completes on its
-    // own; cancelling it races the browser's completion and the request is
-    // then reported as aborted.
-    if (!ended) void reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
+// stop must abort the request: on any failure the browser stops downloading
+// the copy it drains (readBoundedBody).
+async function boundedBody(response: Response, max: number, check: () => void, stop: () => void): Promise<string> {
+  if (!response.body || response.redirected || !/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('Content-Type') ?? '')) { stop(); throw Error('Invalid private response'); }
+  return readBoundedBody(response, max, stop, check, () => Error('Private response is too large'));
 }
 interface Status { protocol: 'ops-v2'; authenticated: boolean; did?: string; source_profile?: string; session_id?: string; expires_at?: number }
 interface Intent { v: 1; actor: string; profile: string; prior: string; returnPath: string; expiresAt: number }
@@ -404,7 +391,7 @@ export class AppSession {
       operationCheck?.();
       if (!this.fence(owner, notice, identity.activation, false) || identity.expires <= this.now()) throw Error('App context changed');
     };
-    const abort = new AbortController(); this.requests.add(abort);
+    const abort = new AbortController(), stop = () => abort.abort(); this.requests.add(abort);
     const onAbort = () => abort.abort(); options.signal?.addEventListener('abort', onAbort, { once: true }); if (options.signal?.aborted) abort.abort();
     try {
       const headers = new Headers(options.headers); headers.set('X-OPS-App-Session', identity.activation); headers.delete('Authorization'); headers.delete('X-Impersonate-Token');
@@ -412,26 +399,26 @@ export class AppSession {
       const res = await this.transport(this.base + endpoint, { ...options, credentials: 'include', cache: 'no-store', redirect: 'error', headers, signal: abort.signal });
       check();
       if (mode === 'read' && res.status === 409) {
-        const raw = await boundedBody(res, 1024, check); check();
+        const raw = await boundedBody(res, 1024, check, stop); check();
         if (readFailure(raw) === 'cursor_stale') throw new ReadHTTPError(409, 'cursor_stale');
         this.clear(true); throw Error('App context changed');
       }
       if (mode === 'disclosure' && res.status === 409) {
-        const raw = await boundedBody(res, 1024, check); check();
+        const raw = await boundedBody(res, 1024, check, stop); check();
         if (/^\s*\{\s*"error"\s*:\s*"disclosure context changed"\s*\}\s*$/.test(raw)) throw new DisclosureHTTPError(409);
         this.clear(true); throw Error('App context changed');
       }
       if (res.status === 409 && maxBytes && walletEndpoint(endpoint)) {
         let raw: string;
-        try { raw = await boundedBody(res, 1024, check); }
+        try { raw = await boundedBody(res, 1024, check, stop); }
         catch { check(); this.clear(true); throw Error('App context changed'); }
         check();
         if (/^\s*\{\s*"error"\s*:\s*"wallet state conflict"\s*\}\s*$/.test(raw)) throw new WalletHTTPError(409);
       }
       if (res.status === 409 || res.status === 401) { this.clear(res.status === 409); throw Error('App context changed'); }
-      if (!res.ok && maxBytes) { const raw = await boundedBody(res, 1024, check); check(); if (mode === 'read') throw new ReadHTTPError(res.status, readFailure(raw) ?? 'unavailable'); if (mode === 'native') throw Error(res.status===403?'Your current permissions do not allow this request.':'The contract request could not be completed.'); if (mode === 'disclosure') throw new DisclosureHTTPError(res.status); throw new WalletHTTPError(res.status); }
+      if (!res.ok && maxBytes) { const raw = await boundedBody(res, 1024, check, stop); check(); if (mode === 'read') throw new ReadHTTPError(res.status, readFailure(raw) ?? 'unavailable'); if (mode === 'native') throw Error(res.status===403?'Your current permissions do not allow this request.':'The contract request could not be completed.'); if (mode === 'disclosure') throw new DisclosureHTTPError(res.status); throw new WalletHTTPError(res.status); }
       if (!res.ok) throw Error(`API error: ${res.status}`);
-      const value: unknown = maxBytes ? JSON.parse(await boundedBody(res, maxBytes, check)) : await res.json();
+      const value: unknown = maxBytes ? JSON.parse(await boundedBody(res, maxBytes, check, stop)) : await res.json();
       check();
       return value as T;
     } catch (error) { this.fence(owner, notice, identity.activation, false); throw error;
@@ -447,17 +434,18 @@ export class AppSession {
       if (!this.fence(owner, notice)) throw Error('App context changed');
       leavePrivateRoute();
       if (!this.fence(owner, notice)) throw Error('App context changed');
+      const abort = new AbortController();
       const res = await this.transport(this.base + '/auth/logout', {
         method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error',
         headers: new Headers({ 'Content-Type': 'application/json', 'X-OPS-App-Session': identity.activation }),
-        body: '{}', signal: AbortSignal.timeout(30_000),
+        body: '{}', signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]),
       });
       const check = () => {
         if (!this.fence(owner, notice)) throw Error('App context changed');
       };
       check();
       if (!res.ok) throw Error('Unverified logout');
-      const value: unknown = JSON.parse(await boundedBody(res, 1024, check));
+      const value: unknown = JSON.parse(await boundedBody(res, 1024, check, () => abort.abort()));
       check();
       if (!value || typeof value !== 'object' || !exactKeys(value, ['logged_out']) || Object.keys(value).length !== 1 || (value as { logged_out?: unknown }).logged_out !== true) throw Error('Unverified logout');
       const accepted = this.writeNotice(owner, notice, null);

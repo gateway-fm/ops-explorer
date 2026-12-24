@@ -23,6 +23,29 @@ describe('one original app activation owns private requests', () => {
     await expect(session.read('/v2/explorer/blocks')).resolves.toEqual({ items: [] });
     expect(cancel).not.toHaveBeenCalled();
   });
+  it('lets the browser drain a copy of a private response it reads to the end', async () => {
+    const body = response({ items: [] }), clone = vi.spyOn(body, 'clone');
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(body);
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
+    await expect(session.read('/v2/explorer/blocks')).resolves.toEqual({ items: [] });
+    expect(clone).toHaveBeenCalledOnce();
+  });
+  it('aborts a private request whose response exceeds its bound', async () => {
+    let request: AbortSignal | undefined;
+    const oversized = () => new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new Uint8Array((8 << 20) + 1)); } }), { headers: { 'Content-Type': 'application/json' } });
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockImplementationOnce(async (_: string, init: RequestInit) => { request = init.signal ?? undefined; return oversized(); });
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
+    await expect(session.read('/v2/explorer/blocks')).rejects.toThrow('Private response is too large');
+    expect(request?.aborted).toBe(true);
+  });
+  it('aborts a sign-out request whose confirmation exceeds its bound', async () => {
+    let request: AbortSignal | undefined;
+    const oversized = new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new Uint8Array(1025)); } }), { headers: { 'Content-Type': 'application/json' } });
+    const transport = vi.fn().mockResolvedValueOnce(response(first)).mockImplementationOnce(async (_: string, init: RequestInit) => { request = init.signal ?? undefined; return oversized; });
+    const session = new AppSession('/api', () => 1000, transport as typeof fetch); await session.check();
+    await expect(session.logout()).rejects.toThrow('Private response is too large');
+    expect(request?.aborted).toBe(true);
+  });
   it('rejects stale query results after an awaited body and explicit account adoption', async () => {
     const body = deferred<unknown>();
     const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce({ ok: true, status: 200, json: () => body.promise }).mockResolvedValueOnce(response({ error: 'session_changed' }, 409)).mockResolvedValueOnce(response(second));
