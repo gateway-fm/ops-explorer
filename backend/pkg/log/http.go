@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 )
 
 // RedactHTTPPaths controls whether HTTPMiddleware masks on-chain identifiers in
@@ -40,7 +42,9 @@ func RedactIdentifiers(s string) string {
 //     wherever it appears in the path; and
 //   - the two opaque segments immediately following a "/grant/" segment,
 //     regardless of their textual format (grant/address IDs are UUIDs today but
-//     are equally sensitive in any format).
+//     are equally sensitive in any format);
+//   - the address alias in /grant/{grant}/resolve/{alias}; and
+//   - the case ID in /disclosure/cases/{case}.
 //
 // Query strings are not handled here because HTTPMiddleware logs r.URL.Path
 // (path only), so no query parameters reach the log line.
@@ -48,6 +52,14 @@ func redactPath(path string) string {
 	// Mask the two segments after /grant/ first (positional redaction), then
 	// run the hex-identifier mask over what remains.
 	segs := strings.Split(path, "/")
+	for i := 0; i+1 < len(segs); i++ {
+		if segs[i+1] == "" {
+			continue
+		}
+		if segs[i] == "cases" && i > 0 && segs[i-1] == "disclosure" || segs[i] == "resolve" && i > 1 && segs[i-2] == "grant" {
+			segs[i+1] = redactedSegment
+		}
+	}
 	for i := 0; i < len(segs); i++ {
 		if segs[i] != "grant" {
 			continue
@@ -68,17 +80,30 @@ func redactPath(path string) string {
 	return hexIdentifier.ReplaceAllString(out, redactedSegment)
 }
 
-// HTTPMiddleware logs each request after it completes using this package's
-// structured format. Drop-in replacement for chi's middleware.Logger — the
-// difference is that the line goes through Info() with key/value pairs
-// instead of being formatted by the stdlib logger.
+// HTTPMiddleware records completed requests using the configured V1 path
+// redaction policy.
 func HTTPMiddleware(next http.Handler) http.Handler {
+	return logRequests(next, false)
+}
+
+// RouteHTTPMiddleware records only registered route patterns. Paths to which
+// routing never dispatched are classified as unmatched.
+func RouteHTTPMiddleware(next http.Handler) http.Handler {
+	return logRequests(next, true)
+}
+
+func logRequests(next http.Handler, patternsOnly bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
 		start := time.Now()
 		next.ServeHTTP(rec, r)
 		path := r.URL.Path
-		if RedactHTTPPaths {
+		if patternsOnly {
+			path = "unmatched"
+			if route := chi.RouteContext(r.Context()); route != nil && route.RoutePattern() != "" {
+				path = route.RoutePattern()
+			}
+		} else if RedactHTTPPaths {
 			path = redactPath(path)
 		}
 		Info("http request",
@@ -101,6 +126,10 @@ type responseRecorder struct {
 	bytes       int
 	wroteHeader bool
 }
+
+// Unwrap preserves real socket deadline control through access logging. The
+// private V2 response gate itself intentionally has no Unwrap method.
+func (r *responseRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (r *responseRecorder) WriteHeader(code int) {
 	if r.wroteHeader {

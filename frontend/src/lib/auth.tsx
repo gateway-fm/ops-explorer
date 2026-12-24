@@ -1,36 +1,17 @@
-import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
 import { api } from './api';
-
-interface AuthState {
-  authenticated: boolean;
-  did: string | null;
-  expiresAt: number | null;
-  walletManagementUrl?: string;
-}
-
-/** Work that has to happen when the viewer logs out (e.g. ending View-as). */
-export interface LogoutStep {
-  /** Runs first, while the session cookie is still valid. Best effort: a failure does not stop the logout. */
-  beforeSignOut: () => Promise<void>;
-  /** Runs in the same state update that signs the viewer out. */
-  onSignOut: () => void;
-}
-
-interface AuthContextType {
-  isAuthenticated: boolean;
-  isLoading: boolean;
-  // SSO login is available (reported by /auth/status, independent of /stats).
-  loginEnabled: boolean;
-  auth: AuthState;
-  logout: () => Promise<void>;
-  checkStatus: () => Promise<void>;
-  /** Adds a step to every logout; returns a function that removes it. */
-  registerLogoutStep: (step: LogoutStep) => () => void;
-}
-
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+import { isV2 } from './v2Session';
+import { V2AuthProvider } from './authV2';
+import { AuthContext, type AuthState, type LogoutStep } from './authContext';
+// eslint-disable-next-line react-refresh/only-export-components -- useAuth stays importable from lib/auth
+export { useAuth } from './authContext';
+export type { AuthContextType, LogoutStep } from './authContext';
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  return isV2() ? <V2AuthProvider context={AuthContext}>{children}</V2AuthProvider> : <LegacyAuthProvider>{children}</LegacyAuthProvider>;
+}
+
+function LegacyAuthProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [loginEnabled, setLoginEnabled] = useState(false);
   const [auth, setAuth] = useState<AuthState>({
@@ -96,13 +77,4 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       {children}
     </AuthContext.Provider>
   );
-}
-
-// eslint-disable-next-line react-refresh/only-export-components
-export function useAuth() {
-  const context = useContext(AuthContext);
-  if (context === undefined) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
 }

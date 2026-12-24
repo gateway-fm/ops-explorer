@@ -140,7 +140,7 @@ services:
     restart: unless-stopped
 
   frontend-a:
-    image: node:24.22.3-alpine3.23
+    image: node:24.24.0-alpine3.24
     working_dir: /app
     volumes:
       - ./frontend:/app
@@ -289,7 +289,7 @@ services:
     restart: unless-stopped
 
   frontend-b:
-    image: node:24.22.3-alpine3.23
+    image: node:24.24.0-alpine3.24
     working_dir: /app
     volumes:
       - ./frontend:/app

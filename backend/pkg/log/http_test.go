@@ -41,6 +41,26 @@ func TestRedactPath(t *testing.T) {
 			want: "/api/privacy/grant/[redacted]/[redacted]",
 		},
 		{
+			name: "grant resolve alias is masked",
+			in:   "/api/grant/3f2504e0-4f89-41d3-9a0c-0305e82c3301/resolve/a1b2c3",
+			want: "/api/grant/[redacted]/[redacted]/[redacted]",
+		},
+		{
+			name: "disclosure case id is masked",
+			in:   "/api/v1/disclosure/cases/3f2504e0-4f89-41d3-9a0c-0305e82c3301/read",
+			want: "/api/v1/disclosure/cases/[redacted]/read",
+		},
+		{
+			name: "disclosure case without sub-resource is masked",
+			in:   "/api/disclosure/cases/3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+			want: "/api/disclosure/cases/[redacted]",
+		},
+		{
+			name: "disclosure case listing is untouched",
+			in:   "/api/disclosure/cases",
+			want: "/api/disclosure/cases",
+		},
+		{
 			name: "plain block listing is untouched",
 			in:   "/api/v1/blocks",
 			want: "/api/v1/blocks",

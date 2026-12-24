@@ -90,13 +90,17 @@ func PageLocally[T any](rows []T, cursor string, limit int) ([]T, string, error)
 	return rows[offset:end], next, nil
 }
 
-// LogSafeError drops the request URL from a transport error before it is
-// logged: in privacy mode the URL path names the viewer's addresses. Other
-// errors pass through unchanged.
+// LogSafeError drops request URLs from transport errors, since privacy-mode
+// paths can name the viewer's addresses. It includes the bounded OPS response
+// detail for rejected requests and passes other errors through unchanged.
 func LogSafeError(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		return fmt.Errorf("%s request failed: %w", ue.Op, ue.Err)
+	}
+	var rejected *providerBadRequestError
+	if errors.As(err, &rejected) && len(rejected.detail) > 0 {
+		return fmt.Errorf("%w: %s", err, rejected.detail)
 	}
 	return err
 }
