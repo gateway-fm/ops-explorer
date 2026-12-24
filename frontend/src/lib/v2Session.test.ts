@@ -73,6 +73,31 @@ describe('one original app activation owns private requests', () => {
       expect(transport).toHaveBeenCalledTimes(3);
     } finally { window.history.replaceState(null, '', '/'); }
   });
+  it('keeps a different account off the previous page after the tab fails to update its storage', async () => {
+    window.history.replaceState(null, '', '/transactions/0xabc');
+    const tab = sessionStorage;
+    try {
+      const navigate = vi.fn();
+      const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response({}, 409))
+        .mockResolvedValueOnce(response(second)).mockResolvedValueOnce(response(second));
+      const session = new AppSession('/api', () => 1000, transport as typeof fetch, navigate);
+      await session.check(); await session.check();
+      vi.stubGlobal('sessionStorage', {
+        getItem: (key: string) => tab.getItem(key),
+        setItem: (key: string, value: string) => tab.setItem(key, value),
+        removeItem: (key: string) => { if (key === intentKey) throw new DOMException('Storage is unavailable', 'SecurityError'); tab.removeItem(key); },
+        clear: () => tab.clear(),
+      });
+      await session.check(true);
+      expect(session.snapshot()).toMatchObject({ identity: null, changed: true });
+      vi.stubGlobal('sessionStorage', tab);
+      const published: (string | undefined)[] = [];
+      session.subscribe(() => { published.push(session.snapshot().identity?.actor); });
+      await session.check(true);
+      expect(published).not.toContain(second.did);
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/');
+    } finally { vi.stubGlobal('sessionStorage', tab); window.history.replaceState(null, '', '/'); }
+  });
   it('publishes an accepted different account directly on the home page', async () => {
     const navigate = vi.fn();
     const transport = vi.fn().mockResolvedValueOnce(response(first)).mockResolvedValueOnce(response({}, 409)).mockResolvedValueOnce(response(second));

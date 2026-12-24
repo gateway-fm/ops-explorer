@@ -342,7 +342,9 @@ export class AppSession {
       if (!selected || identity.activation !== selected.activation) {
         const replacingViewer = !ownedRenewal && (this.state.changed || selected !== null);
         if (intent && !ownedRenewal) { this.clear(true, 'The renewed account does not match.'); return; }
-        owner = { ...this.clear(false, null, undefined, selected ? 'forget' : identity), status: owner.status };
+        // A different account stays a pending change until it is published
+        // here or home loads, so a failure before then keeps it off this page.
+        owner = { ...this.clear(replacingViewer, null, undefined, selected ? 'forget' : identity), status: owner.status };
         if (!this.fence(owner, notice)) return;
         if (replacingViewer && !atHome()) {
           if (!localReturn(appHome())) {
