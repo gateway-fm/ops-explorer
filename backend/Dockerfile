@@ -1,11 +1,12 @@
-# D-1: pin the builder to go1.26.11 in lockstep with go.mod's `toolchain
-# go1.26.11` so the runtime binary is built against the patched stdlib that
-# clears AIKIDO-2026-934590 (fix = stdlib 1.26.10), CVE-2026-56857 and
-# CVE-2026-78663 (Aikido criticals, fix = stdlib 1.26.9) on top of the
-# earlier stdlib DoS (Aikido #10140394, 1.26.6), GO-2026-5039
+# D-1: pin the builder to go1.26.12 in lockstep with go.mod's `go 1.26.12`
+# line so the runtime binary is built against the patched stdlib that
+# clears CVE-2026-97044, CVE-2026-97047, CVE-2026-97048 and CVE-2026-97049
+# (fix = stdlib 1.26.12), AIKIDO-2026-934590 (fix = stdlib 1.26.10),
+# CVE-2026-56857 and CVE-2026-78663 (Aikido criticals, fix = stdlib 1.26.9)
+# on top of the earlier stdlib DoS (Aikido #10140394, 1.26.6), GO-2026-5039
 # (net/textproto, privacy path) and GO-2026-5037 (crypto/x509).
-# Do not float below 1.26.11.
-FROM golang:1.26.11-alpine AS builder
+# Do not float below 1.26.12.
+FROM golang:1.26.12-alpine AS builder
 
 # Upgrade system packages
 RUN apk update --no-cache && apk upgrade --no-cache
@@ -32,7 +33,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 # image no longer ships an embedded indexer binary.
 
 # Node runtime for sol2uml, pinned to a patched release.
-FROM node:24.22.3-alpine3.23
+FROM node:24.24.0-alpine3.24
 
 RUN apk update --no-cache && apk upgrade --no-cache
 RUN apk --no-cache add ca-certificates libc6-compat

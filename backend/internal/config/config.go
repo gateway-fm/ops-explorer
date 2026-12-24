@@ -217,6 +217,13 @@ func Load() (*Config, error) {
 	v.AddConfigPath("..")
 	_ = v.ReadInConfig()
 
+	// The V2 API is selected from the process environment only, before this
+	// loader runs. The same setting found only in a .env file would otherwise
+	// start V1 without notice, so it stops startup instead.
+	if os.Getenv("EXPLORER_AUTH_PROTOCOL") == "" && v.GetString("explorer_auth_protocol") != "" {
+		return nil, fmt.Errorf("EXPLORER_AUTH_PROTOCOL is read only from the process environment; it is set in a .env file")
+	}
+
 	cfg := &Config{}
 	cfg.RPCURL = v.GetString("rpc_url")
 	cfg.DatabaseURL = v.GetString("database_url")

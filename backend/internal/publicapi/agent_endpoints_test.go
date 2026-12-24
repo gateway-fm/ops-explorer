@@ -59,7 +59,9 @@ func TestAgentEndpointsFromEnv(t *testing.T) {
 		{map[string]string{"AGENT_ENDPOINTS": "yes"}, false, "must be true or false"},
 		{map[string]string{"AGENT_ENDPOINTS": "true", "PRIVACY_MODE": "true"}, false, "privacy mode"},
 		{map[string]string{"AGENT_ENDPOINTS": "true", "PRIVACY_MODE": "1"}, false, "privacy mode"},
-		{map[string]string{"AGENT_ENDPOINTS": "true", "PRIVACY_PROXY_URL": "http://privacy-proxy-backend:8080"}, false, "PRIVACY_PROXY_URL"},
+		{map[string]string{"AGENT_ENDPOINTS": "true", "PRIVACY_PROXY_URL": "http://privacy-proxy-backend:8080"}, false, "privacy mode"},
+		{map[string]string{"AGENT_ENDPOINTS": "true", "EXPLORER_AUTH_PROTOCOL": "ops-v2"}, false, "privacy mode"},
+		{map[string]string{"AGENT_ENDPOINTS": "true", "VITE_AUTH_PROTOCOL": "ops-v2"}, false, "privacy mode"},
 		// Off is always allowed, privacy mode or not.
 		{map[string]string{"PRIVACY_MODE": "true", "PRIVACY_PROXY_URL": "http://x"}, false, ""},
 	}

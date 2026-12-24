@@ -17,6 +17,8 @@ package config
 // branch may add. Helpers use the `tc` prefix per the coexistence contract.
 
 import (
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -250,5 +252,17 @@ func TestMaskDatabasePassword(t *testing.T) {
 		if got := maskDatabasePassword(c.in); got != c.want {
 			t.Errorf("maskDatabasePassword(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// The V2 API is selected only from the process environment. The same
+// setting in a .env file must stop startup instead of silently starting V1.
+func TestLoadRejectsAuthProtocolFromDotEnv(t *testing.T) {
+	tcIsolate(t)
+	if err := os.WriteFile(".env", []byte("EXPLORER_AUTH_PROTOCOL=ops-v2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "EXPLORER_AUTH_PROTOCOL") {
+		t.Fatalf("Load with EXPLORER_AUTH_PROTOCOL in .env = %v, want an error naming it", err)
 	}
 }
