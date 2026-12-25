@@ -363,16 +363,18 @@ export function getImpersonationTokenHeader(): string | null {
 }
 
 /**
- * Subscribe-style hook used by ImpersonationProvider to mirror its token
- * into the module-level variable. Wrapped in useEffect rather than direct
- * assignment so React's render purity is preserved.
+ * Mirrors the View-as token into the module-level variable the fetch wrapper
+ * reads. ViewerIdentitySync mounts it as its first child, so in the commit
+ * where the token changes it installs the new header before any page effect
+ * fetches. Wrapped in useEffect rather than direct assignment so React's
+ * render purity is preserved.
  */
 export function ImpersonationTokenMirror() {
   const { token } = useImpersonation();
   useEffect(() => {
     currentToken = token;
     return () => {
-      // No-op on unmount: ImpersonationProvider lives for the app lifetime.
+      // No-op on unmount: ViewerIdentitySync lives for the app lifetime.
     };
   }, [token]);
   return null;

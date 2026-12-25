@@ -54,6 +54,29 @@ describe('Transactions disclosure composition', () => {
     expect(screen.queryByTestId('new-items-notice')).not.toBeInTheDocument();
   });
 
+  it('uses the first page as the polling baseline and keeps the table stable until clicked', async () => {
+    let transactions = [makeTx(1)];
+    const getTransactions = vi.fn(() => HttpResponse.json({
+      data: transactions, total: transactions.length, totalPages: 1, page: 1,
+    }));
+    server.use(
+      http.get(`${API}/privacy/viewable-addresses`, () => HttpResponse.json({ disclosed_addresses: [] })),
+      http.get(`${API}/transactions`, getTransactions),
+    );
+    renderWithProviders(<Transactions />);
+    await screen.findByTestId('tx-row');
+    expect(getTransactions).toHaveBeenCalledTimes(1);
+
+    transactions = [makeTx(2), makeTx(1)];
+    const notice = await screen.findByRole('button', { name: /1 new transaction/ }, { timeout: 6000 });
+    expect(getTransactions).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByTestId('tx-row')).toHaveLength(1);
+
+    await userEvent.click(notice);
+    await waitFor(() => expect(screen.getAllByTestId('tx-row')).toHaveLength(2));
+    expect(screen.queryByTestId('new-items-notice')).not.toBeInTheDocument();
+  }, 10000);
+
   it('shows grant-only transactions with a disclosure badge and grant detail route', async () => {
     server.use(http.get(`${API}/transactions`, () => HttpResponse.json({ data: [], page: 1, totalPages: 0, total: 0 })));
     renderWithProviders(<Transactions />);
@@ -231,12 +254,33 @@ describe('Transactions disclosure composition', () => {
     expect(screen.queryByText('Disclosed')).not.toBeInTheDocument();
   });
 
-  it('suppresses grants while a View-as URL is being restored', async () => {
+  it('waits for View-as URL restoration before loading transactions', async () => {
     session.restoring = true;
     const addresses = vi.fn(() => HttpResponse.json({ disclosed_addresses: [] }));
-    server.use(http.get(`${API}/privacy/viewable-addresses`, addresses));
-    renderWithProviders(<Transactions />, { initialEntries: ['/transactions?as=restoring'] });
-    await screen.findAllByTestId('tx-row');
+    const transactions = vi.fn(() => HttpResponse.json({ data: [makeTx(1)], total: 1, totalPages: 1, page: 1 }));
+    server.use(
+      http.get(`${API}/privacy/viewable-addresses`, addresses),
+      http.get(`${API}/transactions`, transactions),
+    );
+    function RestoreViewer() {
+      const [, render] = useState(0);
+      return <>
+        <button onClick={() => {
+          session.restoring = false;
+          session.isActive = true;
+          session.token = 'view-as';
+          render(1);
+        }}>Finish restoration</button>
+        <Transactions />
+      </>;
+    }
+    renderWithProviders(<RestoreViewer />, { initialEntries: ['/transactions?as=restoring'] });
+    expect(screen.queryByTestId('tx-row')).not.toBeInTheDocument();
+    expect(transactions).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Finish restoration' }));
+    await screen.findByTestId('tx-row');
+    expect(transactions).toHaveBeenCalledTimes(1);
     expect(addresses).not.toHaveBeenCalled();
   });
 

@@ -15,7 +15,9 @@ function valid(value: unknown, now: number): value is NativePosition {
   return !!v && typeof v === 'object' && Object.keys(v).sort().join() === 'created,cursors,expires,id,index,offset,owner,v' && v.v === 1 && typeof v.id === 'string' && /^[a-f0-9-]{36}$/.test(v.id) && typeof v.owner === 'string' && v.owner.length <= 4096 && Number.isSafeInteger(v.created) && Number.isSafeInteger(v.expires) && v.created <= now && v.expires > now && v.expires <= v.created + 600000 && Array.isArray(v.cursors) && v.cursors.length > 0 && v.cursors.length <= maxCursors && v.cursors.every(c => typeof c === 'string' && c.length <= 8192 && !/[^\x21-\x7e]/.test(c)) && Number.isSafeInteger(v.index) && v.index >= 0 && v.index < v.cursors.length && Number.isSafeInteger(v.offset) && v.offset >= 0 && v.offset < 1000000;
 }
 let memory: NativePosition[] = [];
+let storageCurrent = true;
 function records(): NativePosition[] {
+  if (!storageCurrent) return memory.filter(v => valid(v, Date.now()));
   let raw: string | null;
   try { raw = sessionStorage.getItem(storageKey); }
   catch { return memory.filter(v => valid(v, Date.now())); }
@@ -27,15 +29,15 @@ function records(): NativePosition[] {
     return values.filter(v => valid(v, Date.now()));
   } catch { memory = []; try { sessionStorage.removeItem(storageKey); } catch { /* unavailable storage */ } return []; }
 }
-export function restorePosition(owner: string, pointer?: unknown): NativePosition | undefined {
+function historyIDs(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((id): id is string =>
+    typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id)).slice(-maxRecords) : [];
+}
+export function restorePosition(owner: string, pointers?: unknown): NativePosition | undefined {
   const list = records();
-  if (pointer === undefined) return [...list].reverse().find(value => value.owner === owner);
-  if (typeof pointer === 'string') return list.find(value => value.owner === owner && value.id === pointer);
-  // History holds its own coordinates so an earlier entry is not changed by
-  // later visits to this resource. A matching original tab record is required.
-  if (!valid(pointer, Date.now()) || pointer.owner !== owner) return;
-  const original = list.find(value => value.owner === owner && value.id === pointer.id);
-  return original && original.created === pointer.created && original.expires === pointer.expires ? pointer : undefined;
+  if (pointers === undefined) return [...list].reverse().find(value => value.owner === owner);
+  const ids = historyIDs(pointers);
+  return [...list].reverse().find(value => value.owner === owner && ids.includes(value.id));
 }
 export function firstPosition(owner: string, expires: number): NativePosition {
   const created = Date.now();
@@ -44,8 +46,10 @@ export function firstPosition(owner: string, expires: number): NativePosition {
 export function savePosition(position: NativePosition): void {
   const values = [...records().filter(v => v.id !== position.id), position].slice(-maxRecords);
   while (JSON.stringify(values).length > maxBytes && values.length > 1) values.shift();
+  if (JSON.stringify(values).length > maxBytes) return;
   memory = values;
-  try { if (JSON.stringify(values).length <= maxBytes) sessionStorage.setItem(storageKey, JSON.stringify(values)); } catch { /* mounted state still works */ }
+  try { sessionStorage.setItem(storageKey, JSON.stringify(values)); storageCurrent = true; }
+  catch { storageCurrent = false; }
 }
 // Positions belong to one signed-in viewer: the owner starts with its actor,
 // profile and app activation (navigationOwner).
@@ -53,31 +57,33 @@ function ownedBy(identity: AppIdentity, owner: string): boolean {
   try { const v: unknown = JSON.parse(owner); return Array.isArray(v) && v[0] === identity.actor && v[1] === identity.profile && v[2] === identity.activation; }
   catch { return false; }
 }
-// React Router keeps navigation state under history.state.usr. Earlier
-// entries cannot be rewritten; without a matching tab record they restore
-// nothing (restorePosition).
-function scrubHistory(keep: (owner: string) => boolean): void {
+// React Router history entries carry only random references. Older entries
+// cannot be rewritten, but their references become useless when the tab record
+// is removed.
+function scrubHistory(kept: NativePosition[]): void {
   try {
     const state: unknown = window.history.state;
     if (!state || typeof state !== 'object') return;
     const usr = (state as { usr?: unknown }).usr;
     if (!usr || typeof usr !== 'object' || Array.isArray(usr) || !('nativePages' in usr)) return;
     const { nativePages, ...rest } = usr as Record<string, unknown>;
-    const kept = nativePages && typeof nativePages === 'object' && !Array.isArray(nativePages) ? Object.fromEntries(Object.entries(nativePages).filter(([owner]) => keep(owner))) : {};
-    window.history.replaceState({ ...state, usr: Object.keys(kept).length ? { ...rest, nativePages: kept } : rest }, '');
+    const ids = historyIDs(nativePages).filter(id => kept.some(position => position.id === id));
+    window.history.replaceState({ ...state, usr: ids.length ? { ...rest, nativePages: ids } : rest }, '');
   } catch { /* history unavailable */ }
 }
 function keepOnly(keep: (owner: string) => boolean): void {
   const kept = records().filter(v => keep(v.owner));
   memory = kept;
-  try { if (kept.length) sessionStorage.setItem(storageKey, JSON.stringify(kept)); else sessionStorage.removeItem(storageKey); } catch { /* unavailable storage */ }
-  scrubHistory(keep);
+  try { if (kept.length) sessionStorage.setItem(storageKey, JSON.stringify(kept)); else sessionStorage.removeItem(storageKey); storageCurrent = true; }
+  catch { storageCurrent = false; }
+  scrubHistory(kept);
 }
 // Removes every saved position: the tab records and the current history entry.
 export function clearNativeNavigation(): void {
   memory = [];
-  try { sessionStorage.removeItem(storageKey); } catch { /* unavailable storage */ }
-  scrubHistory(() => false);
+  try { sessionStorage.removeItem(storageKey); storageCurrent = true; }
+  catch { storageCurrent = false; }
+  scrubHistory([]);
 }
 // Sign-out, an account change and an ended session remove the viewer's
 // positions. With no known viewer, every position is removed.
@@ -94,14 +100,12 @@ export function advancePosition(position: NativePosition, cursor: string): Nativ
   if (!cursor || cursor.length > 8192 || /[^\x21-\x7e]/.test(cursor)) return position;
   let cursors = [...position.cursors.slice(0, position.index + 1), cursor], offset = position.offset;
   while (cursors.length > maxCursors || JSON.stringify(cursors).length > maxBytes / 2) { cursors = cursors.slice(1); offset++; }
-  return { ...position, cursors, offset, index: cursors.length - 1 };
+  return { ...position, id: crypto.randomUUID(), cursors, offset, index: cursors.length - 1 };
 }
 
-// Share the same validated, bounded history coordinates across pagination
-// and filter changes. Rows and response bodies never enter this map.
-export function boundedHistoryPositions(pointers: unknown, next: NativePosition): Record<string, NativePosition | string> {
-  const source = pointers && typeof pointers === 'object' && !Array.isArray(pointers) ? pointers : {};
-  const entries = [...Object.entries(source).filter(([key,value]) => key !== next.owner && restorePosition(key,value)), [next.owner,next] as const].slice(-maxRecords);
-  while (entries.length > 1 && JSON.stringify(entries).length > maxBytes) entries.shift();
-  return Object.fromEntries(entries);
+// Keep only references to current, bounded tab records in browser history.
+export function boundedHistoryPositions(pointers: unknown, next: NativePosition): string[] {
+  const saved = records();
+  const ids = historyIDs(pointers).filter(id => saved.some(position => position.id === id && position.owner !== next.owner));
+  return [...ids, next.id].slice(-maxRecords);
 }

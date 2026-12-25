@@ -71,7 +71,7 @@ func (s *Server) handleV2Wallet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, code)
 		return
 	}
-	response, e := s.v2Reads.client.Do(upstream)
+	response, e := s.v2Reads.do(upstream)
 	if e != nil {
 		writeError(w, 503, "wallet service unavailable")
 		return

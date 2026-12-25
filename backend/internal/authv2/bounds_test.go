@@ -67,7 +67,12 @@ func TestMaximumStateCookieAndSkewDate(t *testing.T) {
 }
 func TestSourceNumericAliasesAndActualSetupCap(t *testing.T) {
 	s, _, _ := testSource(t, "https://app.test", "https://ops.test")
-	callback:=s.spec;callback.CallbackURI=callback.AppOrigin+"/prefix/api/auth/callback";encoded,_:=json.Marshal(callback);if _,e:=ParseSource(encoded,sha256.Sum256(encoded));e==nil{t.Fatal("callback path not mounted by selected V2 was approved")}
+	callback := s.spec
+	callback.CallbackURI = callback.AppOrigin + "/prefix/api/auth/callback"
+	encoded, _ := json.Marshal(callback)
+	if _, e := ParseSource(encoded, sha256.Sum256(encoded)); e == nil {
+		t.Fatal("callback path not mounted by selected V2 was approved")
+	}
 	for _, host := range []string{"127.1", "2130706433", "0x7f000001", "0177.0.0.1", "example.123", "[ops.test]"} {
 		v := s.spec
 		v.OPSOrigin = "https://" + host
@@ -128,5 +133,36 @@ func TestBodyAndSessionDuplicatesClosed(t *testing.T) {
 	r.Header.Add(SessionHeader, uuidlib.NewString())
 	if authCall(s, r).Code != 400 {
 		t.Fatal("duplicate app session accepted")
+	}
+}
+
+func TestReturnPathAcceptsOnlyCleanLocalPaths(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"/":                     true,
+		"/transactions?x=1":     true,
+		"/explorer":             true,
+		"/explorer/":            true,
+		"/explorer/blocks/":     true,
+		"":                      false,
+		"explorer/":             false,
+		"//":                    false,
+		"//evil.test/":          false,
+		"/%2F":                  false,
+		"/explorer//":           false,
+		"/explorer/./":          false,
+		"/explorer/../":         false,
+		"/explorer/..":          false,
+		"/explorer/.":           false,
+		"/explorer/%2E%2E/":     false,
+		"/explorer\\":           false,
+		"/explorer/#top":        false,
+		"https://evil.test/":    false,
+		"/explorer/\x00":        false,
+		"/explorer%2F%2F":       false,
+		"/explorer/%2E/blocks/": false,
+	} {
+		if got := returnPath(raw); got != want {
+			t.Errorf("returnPath(%q) = %v, want %v", raw, got, want)
+		}
 	}
 }

@@ -1,5 +1,6 @@
 import type { AppOperation, OwnSelf } from './v2Session';
 import { ownWallets, injectedWallet, type WalletProvider } from './v2Wallet';
+import { readBoundedBody } from './responseBody';
 
 export interface HelperNetwork {
   chainId: string;
@@ -103,12 +104,14 @@ async function readContext(
   transport: typeof fetch,
 ): Promise<unknown> {
   operation.check();
+  // Failing reads abort this request only; the caller owns the operation.
+  const abort = new AbortController();
   const response = await transport(origin + '/native-v2/context', {
     method: 'GET',
     credentials: 'omit',
     cache: 'no-store',
     redirect: 'error',
-    signal: operation.signal,
+    signal: AbortSignal.any([operation.signal, abort.signal]),
   });
   operation.check();
   if (
@@ -118,30 +121,20 @@ async function readContext(
       response.headers.get('Content-Type') ?? '',
     ) ||
     !response.body
-  )
+  ) {
+    abort.abort();
     throw Error(
       'Cannot verify the local helper. Check its token file, trusted origins and browser local-network permission.',
     );
-  const reader = response.body.getReader();
-  let raw = '',
-    bytes = 0;
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  try {
-    for (;;) {
-      const next = await reader.read();
-      operation.check();
-      if (next.done) break;
-      bytes += next.value.byteLength;
-      if (bytes > 8192) throw Error('Invalid helper response.');
-      raw += decoder.decode(next.value, { stream: true });
-    }
-    raw += decoder.decode();
-    operation.check();
-    return JSON.parse(raw);
-  } finally {
-    void reader.cancel().catch(() => {});
-    reader.releaseLock();
   }
+  const raw = await readBoundedBody(
+    response,
+    8192,
+    () => abort.abort(),
+    operation.check,
+    () => Error('Invalid helper response.'),
+  );
+  return JSON.parse(raw);
 }
 
 // The caller owns/disposes the original AppOperation. The sensitive context URL

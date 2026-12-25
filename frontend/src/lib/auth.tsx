@@ -55,8 +55,8 @@ function LegacyAuthProvider({ children }: { children: ReactNode }) {
     try {
       await api.auth.logout();
     } finally {
-      // One update: the viewer changes once, and ViewerCacheReset drops every
-      // cached query and refetches the mounted ones as the signed-out viewer.
+      // One update: the viewer changes once, and ViewerCacheReset resets the
+      // cached queries and refetches the mounted ones as the signed-out viewer.
       setAuth({ authenticated: false, did: null, expiresAt: null });
       for (const step of steps) step.onSignOut();
     }

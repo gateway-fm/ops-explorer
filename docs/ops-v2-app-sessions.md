@@ -8,6 +8,31 @@ load legacy `.env` configuration, migrate a database, construct a raw RPC client
 start a chain-info poller or websocket hub, or use V1 SSO, refresh or JWKS lookup.
 The standalone build rejects this protocol selection.
 
+Use an ingress that buffers request bodies and rate-limits the original client
+address. The V2 API also limits each client to 600 requests per 10 seconds,
+with separate bounded admission for request bodies and for request handling.
+By default it trusts one proxy hop, such as the frontend container, from
+loopback, private and shared-address peers, and takes the client from the
+`X-Forwarded-For` entry that proxy added. Set `RATE_LIMIT_TRUSTED_PROXIES` to
+the proxy addresses (comma-separated IPs or CIDRs) when they are public or there
+is more than one, or `RATE_LIMIT_TRUSTED_HOPS=0` when clients reach the API
+directly. An invalid value stops startup. `/health/live` and `/health/ready`
+are never limited; readiness answers 503 only while the API shuts down.
+
+OPS limits requests per client as well. Every call the Explorer API makes to
+OPS sends that client address as its only `X-Forwarded-For` value; a header the
+browser sent is never passed on, and a client the API could not resolve gets no
+header. List the Explorer API's address in the OPS server's
+`ingress.trustedProxies` so OPS reads it and limits each browser client
+separately. Otherwise OPS keys every Explorer user on the Explorer API's
+address, and they share one budget.
+
+In privacy
+deployments set `AGENT_ENDPOINTS=false` and keep the raw public API and Indexer
+off the Explorer network. Configure outer proxies to omit browser paths,
+query strings and cookies from access logs. The native frontend disables
+nginx access logging and the API logs route patterns.
+
 Core identity remains an original signed OPS token. The browser receives three
 Secure, HttpOnly, host-only, SameSite=Lax cookies: a fixed browser binding, an
 encrypted five-minute OAuth context, and an opaque app authentication handle.
@@ -29,7 +54,9 @@ these adapted screens. Private search, menus, page results and cursors belong
 to the original app activation and are cleared on an account-context change.
 Sign-out, an account change and an ended session also remove the tab's saved
 page positions (session storage and the current history entry); a reload keeps
-only the signed-in actor's positions.
+only the signed-in actor's positions. An accepted account change outside the
+home page reloads Explorer on the home page, so the previous page never opens
+under the new account.
 
 Signed-out, loading, expired and account-change entry screens reuse the original
 privacy sign-in presentation. A shared-state verification failure shows an
@@ -118,7 +145,8 @@ investigated while traffic remains drained; runtime does not repair state.
 The `block-explorer-frontend` image carries both browser entries. Set
 `EXPLORER_AUTH_PROTOCOL=ops-v2` on the frontend container, as on the API, to
 serve the V2 entry; unset, it serves the V1 app, and any other value stops the
-container. `AGENT_ENDPOINTS=true` is refused with the V2 entry. From source,
+container, as does an image whose V2 entry is missing. `AGENT_ENDPOINTS=true`
+is refused with the V2 entry. From source,
 build the entry with `vite build --config vite.v2.config.ts` and serve
 `index-v2.html` for its document paths. Supply public `/config.js` when runtime
 API/base-path configuration is needed. The V2 entry selects the V2 provider even
@@ -136,7 +164,7 @@ link rather than transporting credentials through an iframe.
 | `POST /api/auth/logout` | Empty JSON `{}` and exact activation header; conditionally revokes only this app context after known commit. It sends no auth-cookie deletion and does not revoke the OPS family. |
 | `GET /api/v2/self` | Returns the independently verified own identity, original expiry and mapped organizations. It has no subject selector or user directory. |
 | `POST /api/v2/rpc/{org}` | A bounded single-request allowlist for reads, estimates, fee data and transaction lookup through fixed OPS RPC. Own verified organization membership and the original app capture are checked; wallet sends and signing methods are excluded. An OPS error reaches the browser as a fixed code and message only, without upstream text or data. |
-| `GET /health/live`, `GET /health/ready` | Liveness and readiness probes. They answer on the pod's own address and while every private request slot is busy, so Kubernetes probes need no Host header. The V1 `/health` route reports the V1 chain data source and is not served in V2. |
+| `GET /health/live`, `GET /health/ready` | Liveness and readiness probes. They answer on the pod's own address, outside the request limit and while every private request slot is busy, so Kubernetes probes need no Host header. Readiness answers 503 only while the API shuts down. Like V1, it does not probe the database or OPS, so their outage does not remove every pod from service at once; session requests answer 503 until the database is back. The V1 `/health` route reports the V1 chain data source and is not served in V2. |
 
 Every authenticated data request carries the captured app activation in
 `X-OPS-App-Session`. Source/epoch, the actual encrypted token bytes, cookie hashes,

@@ -3,19 +3,21 @@ import { api } from '../lib/api';
 import { disclosureQueryOptions, isDisclosureReady } from '../lib/disclosureQuery';
 import { useAuth } from '../lib/auth';
 import { useImpersonation } from './useImpersonation';
+import { useViewerScope } from '../lib/viewerIdentity';
 
 /**
  * Hook to get all viewable addresses for the authenticated user.
  * Uses TanStack React Query for caching and consistency.
  */
 export function useViewableAddresses() {
-  const { isAuthenticated, isLoading: authLoading, auth } = useAuth();
-  const { isActive, restoring, token } = useImpersonation();
+  const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const { isActive, restoring } = useImpersonation();
+  const viewerScope = useViewerScope();
   const enabled = !authLoading && isAuthenticated && !isActive && !restoring;
 
   const query = useQuery({
     ...disclosureQueryOptions,
-    queryKey: ['viewableAddresses', isAuthenticated ? auth.did : null, token, enabled],
+    queryKey: ['viewableAddresses', viewerScope, enabled],
     queryFn: ({ signal }) => api.getViewableAddresses(signal),
     enabled,
   });

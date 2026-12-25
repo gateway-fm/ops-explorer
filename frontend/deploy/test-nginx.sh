@@ -164,12 +164,13 @@ echo "refused configurations:"
 expect_refused privacy-on 'not allowed in privacy mode' AGENT_ENDPOINTS=true PRIVACY_MODE=true
 expect_refused privacy-on-1 'not allowed in privacy mode' AGENT_ENDPOINTS=true PRIVACY_MODE=1
 expect_refused vite-privacy-on 'not allowed in privacy mode' AGENT_ENDPOINTS=true VITE_PRIVACY_MODE=true
+expect_refused ops-v2-on 'not allowed in privacy mode' AGENT_ENDPOINTS=true VITE_AUTH_PROTOCOL=ops-v2
 expect_refused unknown 'must be true or false' AGENT_ENDPOINTS=yes
 
 # One image carries both browser entries; EXPLORER_AUTH_PROTOCOL=ops-v2 serves
 # the OPS V2 one. The runtime target has no app build, so a stand-in V2 entry
 # is layered on top of it here.
-printf 'FROM %s\nUSER root\nRUN printf "<html>v2-entry</html>" > /usr/share/nginx/ui-v2/index-v2.html && mkdir -p /usr/share/nginx/ui-v2/assets && printf "v2-asset" > /usr/share/nginx/ui-v2/assets/app-v2.js\nUSER nginx\n' "$base_image" \
+printf 'FROM %s\nUSER root\nRUN printf "<html><meta name=\\"explorer-entry\\" content=\\"ops-v2\\">v2-entry</html>" > /usr/share/nginx/ui-v2/index-v2.html && mkdir -p /usr/share/nginx/ui-v2/assets && printf "v2-asset" > /usr/share/nginx/ui-v2/assets/app-v2.js\nUSER nginx\n' "$base_image" \
   | docker build --quiet -t "$base_image-v2" - >/dev/null
 image="$base_image-v2"
 
@@ -189,6 +190,10 @@ expect "$port" GET / 'text/html' 200 '!v2-entry'
 echo "refused protocol configurations:"
 expect_refused unknown-protocol 'EXPLORER_AUTH_PROTOCOL must be unset or ops-v2' EXPLORER_AUTH_PROTOCOL=ops-v1
 expect_refused v2-agent-on 'not allowed in privacy mode' EXPLORER_AUTH_PROTOCOL=ops-v2 AGENT_ENDPOINTS=true
+# The runtime target alone has no V2 entry: the swap fails and the container
+# must not fall back to serving something else.
+image="$base_image"
+expect_refused v2-entry-missing 'V2 browser entry is missing' EXPLORER_AUTH_PROTOCOL=ops-v2
 
 if [ "$fails" != 0 ]; then
   echo "$fails check(s) failed"

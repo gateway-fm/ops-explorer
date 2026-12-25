@@ -58,12 +58,19 @@ func fixture(t *testing.T) (*Service, *pgx.Conn, *atomic.Int64, *mldsa65.Private
 	if dsn == "" {
 		t.Skip("E2B_TEST_OWNER_DSN must name an owned local PostgreSQL fixture")
 	}
+	config, err := authv2test.FixtureConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
-	owner, e := pgx.Connect(ctx, dsn)
+	owner, e := pgx.ConnectConfig(ctx, config)
 	if e != nil {
 		t.Fatal("owned PostgreSQL unavailable")
 	}
 	t.Cleanup(func() { owner.Close(ctx) })
+	if err = authv2test.CheckFixtureMarker(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
 	s, key, bindings := testSource(t, "https://app.test", "https://ops.test")
 	m := s.StorageMetadata()
 	_, e = owner.Exec(ctx, `DELETE FROM explorer_sso_v2.contexts; DELETE FROM explorer_sso_v2.store_state`)
@@ -161,6 +168,36 @@ func TestOriginalJWTBoundsAndAAD(t *testing.T) {
 		})
 	}
 }
+
+// A token names a configured source profile and that profile's exact digest.
+// An unconfigured profile is refused whatever digest it carries, including an
+// explicitly present empty one.
+func TestSourceProfileMustBeConfiguredWithItsDigest(t *testing.T) {
+	s, key, _ := testSource(t, "https://app.test", "https://ops.test")
+	now := int64(1700000000)
+	if _, err := s.verify(sign(t, key, testClaims(s, now)), now); err != nil {
+		t.Fatal("configured profile and digest refused", err)
+	}
+	configured := s.spec.Profiles[0].Digest
+	for _, c := range []struct{ name, profile, digest string }{
+		{"unconfigured profile, empty digest", "unconfigured", ""},
+		{"unconfigured profile, configured digest", "unconfigured", configured},
+		{"configured profile, empty digest", "azure", ""},
+		{"configured profile, other digest", "azure", "sha256:" + strings.Repeat("b", 64)},
+	} {
+		claims := testClaims(s, now)
+		claims.Profile, claims.ProfileDigest = c.profile, c.digest
+		raw := sign(t, key, claims)
+		payload, _ := base64.RawURLEncoding.DecodeString(strings.Split(raw, ".")[1])
+		if !strings.Contains(string(payload), `"source_profile_digest":"`+c.digest+`"`) {
+			t.Fatalf("%s: digest claim not present as signed", c.name)
+		}
+		if _, err := s.verify(raw, now); err == nil {
+			t.Errorf("%s: token accepted", c.name)
+		}
+	}
+}
+
 func TestRejectsLegacyAlgorithmAndUntrustedSigningKey(t *testing.T) {
 	s, key, _ := testSource(t, "https://app.test", "https://ops.test")
 	now := int64(1700000000)

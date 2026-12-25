@@ -268,7 +268,11 @@ func (s *Source) verify(raw string, now int64) (*claims, error) {
 		return nil, ErrUnauthenticated
 	}
 	var v claims
-	if decode(decoded[1], 12<<10, &v, "iss", "aud", "sub", "jti", "iat", "nbf", "exp", "principal_kind", "source_profile", "source_profile_digest", "identity_authority", "source_subject", "source_verified_at", "claims_as_of", "facts") != nil || v.Issuer != s.spec.Issuer || v.Audience != s.spec.Audience || v.Kind != "human" || !actor(v.Subject) || !visible(v.ID, 128) || !visible(v.Profile, 128) || s.profiles[v.Profile] != v.ProfileDigest || !text(v.Authority, 2048) || !text(v.SourceSubject, 1024) || v.Facts == nil || len(v.Facts) > 256 {
+	if decode(decoded[1], 12<<10, &v, "iss", "aud", "sub", "jti", "iat", "nbf", "exp", "principal_kind", "source_profile", "source_profile_digest", "identity_authority", "source_subject", "source_verified_at", "claims_as_of", "facts") != nil || v.Issuer != s.spec.Issuer || v.Audience != s.spec.Audience || v.Kind != "human" || !actor(v.Subject) || !visible(v.ID, 128) || !visible(v.Profile, 128) || !text(v.Authority, 2048) || !text(v.SourceSubject, 1024) || v.Facts == nil || len(v.Facts) > 256 {
+		return nil, ErrUnauthenticated
+	}
+	profileDigest, known := s.profiles[v.Profile]
+	if !known || profileDigest != v.ProfileDigest {
 		return nil, ErrUnauthenticated
 	}
 	for _, t := range []int64{v.Issued, v.NotBefore, v.Verified, v.AsOf} {
